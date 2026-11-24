@@ -1,381 +1,140 @@
-import React, { useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
-import {
-  FolderSearch,
-  Plus,
-  X,
-  FolderPlus,
-} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Download, FolderSearch, Plus, RefreshCw, X } from 'lucide-react';
+import { caseApi } from '../../services/api';
+import { ApiError } from '../../services/http';
+import type { Case, CaseAccountLink, CaseFindingLink, CaseNote, CaseNoteRevision, TimelineEvent, UUID } from '../../services/types';
+import { useAuth } from '../../auth/AuthContext';
+import { useDataset } from '../../datasets/DatasetContext';
+import { ErrorMessage, LoadingState, useResource } from '../../lib/use-resource';
+import { isUuid } from '../../lib/identifiers';
+import { useDialogAccessibility } from '../../lib/dialog-accessibility';
 
-export type CaseStatus =
-  | 'All Cases'
-  | 'Open'
-  | 'In Review'
-  | 'Escalated / SAR Filed'
-  | 'Closed';
+const PAGE_SIZE = 20;
 
-export type CasePriority = 'Low' | 'Medium' | 'High' | 'Critical';
-
-export interface CaseItem {
-  id: string;
-  title: string;
-  primaryAccountId: string;
-  priority: CasePriority;
-  status: 'Open' | 'In Review' | 'Escalated / SAR Filed' | 'Closed';
-  notes?: string;
-  createdAt: string;
+function Pagination({ page, totalPages, change }: { page: number; totalPages: number; change: (page: number) => void }) {
+  return <div className="flex items-center justify-between border-t border-purple-100 px-4 py-3 text-xs"><span>Page {page} of {Math.max(totalPages, 1)}</span><div className="flex gap-2"><button disabled={page <= 1} onClick={() => change(page - 1)} className="rounded-lg border border-purple-200 px-3 py-1.5 disabled:opacity-40">Previous</button><button disabled={page >= totalPages} onClick={() => change(page + 1)} className="rounded-lg border border-purple-200 px-3 py-1.5 disabled:opacity-40">Next</button></div></div>;
 }
 
-export const caseSchema = z.object({
-  title: z
-    .string()
-    .min(1, 'Case title is required')
-    .min(3, 'Case title must be at least 3 characters'),
-  primaryAccountId: z
-    .string()
-    .min(1, 'Primary account ID is required')
-    .min(3, 'Primary account ID must be at least 3 characters'),
-  priority: z.enum(['Low', 'Medium', 'High', 'Critical']),
-  notes: z.string().optional(),
-});
+function CaseDetailPanel({ datasetId, caseId, canWrite, onClose, onChanged }: { datasetId: UUID; caseId: UUID; canWrite: boolean; onClose: () => void; onChanged: () => void }) {
+  const [tab, setTab] = useState<'overview' | 'evidence' | 'notes' | 'timeline'>('overview');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [success, setSuccess] = useState('');
+  const dialogRef = useDialogAccessibility(true, onClose);
+  const [accountId, setAccountId] = useState('');
+  const [findingId, setFindingId] = useState('');
+  const [assigneeId, setAssigneeId] = useState('');
+  const [noteText, setNoteText] = useState('');
+  const [editingNoteId, setEditingNoteId] = useState<UUID | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [history, setHistory] = useState<CaseNoteRevision[] | null>(null);
+  const detail = useResource((signal) => caseApi.get(datasetId, caseId, signal), [datasetId, caseId]);
+  const accountLinks = useResource((signal) => caseApi.accounts(datasetId, caseId, 1, 100, signal), [datasetId, caseId]);
+  const findingLinks = useResource((signal) => caseApi.findings(datasetId, caseId, 1, 100, signal), [datasetId, caseId]);
+  const notes = useResource((signal) => caseApi.notes(datasetId, caseId, 1, 100, signal), [datasetId, caseId]);
+  const timeline = useResource((signal) => caseApi.timeline(datasetId, caseId, 1, 100, signal), [datasetId, caseId]);
+  const assignments = useResource((signal) => caseApi.assignments(datasetId, caseId, signal), [datasetId, caseId]);
+  const current = detail.data;
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('general');
+  const [priority, setPriority] = useState<Case['priority']>('medium');
+  const [status, setStatus] = useState<Case['status']>('open');
 
-export type CaseFormValues = z.infer<typeof caseSchema>;
+  useEffect(() => {
+    if (!current) return;
+    setTitle(current.title); setDescription(current.description ?? ''); setCategory(current.category); setPriority(current.priority); setStatus(current.status); setAssigneeId(current.assigned_to_id ?? '');
+  }, [current]);
 
-interface CasesViewProps {
-  onNavigateHome: () => void;
+  const refreshDetail = () => { detail.reload(); accountLinks.reload(); findingLinks.reload(); notes.reload(); timeline.reload(); assignments.reload(); onChanged(); };
+  const mutate = async (action: () => Promise<unknown>, successMessage = 'Case changes saved.') => {
+    if (busy) return;
+    setBusy(true); setError(null); setSuccess('');
+    try { await action(); refreshDetail(); setSuccess(successMessage); }
+    catch (cause) { setError(cause instanceof ApiError ? cause : new ApiError('The case change could not be saved.')); }
+    finally { setBusy(false); }
+  };
+  const saveDetails = (event: React.FormEvent) => { event.preventDefault(); void mutate(() => caseApi.update(datasetId, caseId, { title: title.trim(), description: description.trim() || null, category: category.trim(), priority, status })); };
+  const saveAssignment = (event: React.FormEvent) => { event.preventDefault(); const value = assigneeId.trim(); if (value && !isUuid(value)) { setError(new ApiError('Enter a valid investigator UUID or leave the field blank to unassign.')); return; } void mutate(() => caseApi.assign(datasetId, caseId, value || null)); };
+  const addNote = (event: React.FormEvent) => { event.preventDefault(); if (!noteText.trim()) return; void mutate(async () => { await caseApi.addNote(datasetId, caseId, noteText.trim()); setNoteText(''); }); };
+  const changeNote = (event: React.FormEvent) => { event.preventDefault(); if (!editingNoteId || !editingText.trim()) return; void mutate(async () => { await caseApi.updateNote(datasetId, caseId, editingNoteId, editingText.trim()); setEditingNoteId(null); setEditingText(''); }); };
+  const linkAccount = (event: React.FormEvent) => { event.preventDefault(); const value = accountId.trim(); if (!isUuid(value)) { setError(new ApiError('Enter a valid account UUID.')); return; } void mutate(async () => { await caseApi.addAccount(datasetId, caseId, value); setAccountId(''); }); };
+  const linkFinding = (event: React.FormEvent) => { event.preventDefault(); const value = findingId.trim(); if (!isUuid(value)) { setError(new ApiError('Enter a valid finding UUID.')); return; } void mutate(async () => { await caseApi.addFinding(datasetId, caseId, value); setFindingId(''); }); };
+
+  if (detail.loading && !current) return <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4"><div className="w-full max-w-xl"><LoadingState label="Loading case dossier…" /></div></div>;
+  if (!current) return <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4"><section role="dialog" aria-modal="true" className="w-full max-w-xl rounded-2xl bg-white p-6"><ErrorMessage error={detail.error} /><button onClick={onClose} className="mt-4 rounded-xl border border-purple-200 px-4 py-2 text-xs">Close</button></section></div>;
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-3 sm:p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section ref={dialogRef as React.Ref<HTMLElement>} role="dialog" aria-modal="true" aria-labelledby="case-detail-title" tabIndex={-1} className="max-h-[92vh] w-full max-w-5xl overflow-auto rounded-2xl border border-purple-200 bg-white shadow-2xl">
+        <div className="sticky top-0 z-10 flex items-start justify-between border-b border-purple-100 bg-white p-5"><div><div className="flex items-center gap-2"><FolderSearch className="h-5 w-5 text-[#7C3AED]"/><h2 id="case-detail-title" className="text-lg font-extrabold text-[#1E1B4B]">{current.title}</h2></div><p className="mt-1 break-all font-mono text-[11px] text-slate-500">{current.id}</p></div><button onClick={onClose} aria-label="Close case details" className="rounded-lg p-2 text-slate-500 hover:bg-purple-50"><X className="h-4 w-4"/></button></div>
+        <div className="flex flex-wrap gap-2 border-b border-purple-100 px-5 py-3">{(['overview', 'evidence', 'notes', 'timeline'] as const).map((name) => <button key={name} onClick={() => setTab(name)} aria-pressed={tab === name} className={`rounded-lg px-3 py-2 text-xs font-bold capitalize ${tab === name ? 'bg-[#7C3AED] text-white' : 'text-purple-900/70 hover:bg-purple-50'}`}>{name}</button>)}<div className="ml-auto flex gap-2"><button disabled={busy} onClick={() => void mutate(() => caseApi.downloadPdf(datasetId, caseId), 'PDF report downloaded.')} className="inline-flex items-center gap-1 rounded-lg border border-purple-200 px-3 py-2 text-xs font-bold text-purple-800 disabled:opacity-50"><Download className="h-3 w-3"/>PDF</button><button disabled={busy} onClick={() => void mutate(() => caseApi.downloadCsv(datasetId, caseId), 'Evidence CSV downloaded.')} className="inline-flex items-center gap-1 rounded-lg border border-purple-200 px-3 py-2 text-xs font-bold text-purple-800 disabled:opacity-50"><Download className="h-3 w-3"/>Evidence CSV</button></div></div>
+        <div className="space-y-5 p-5"><ErrorMessage error={error}/>{success && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{success}</p>}
+          {tab === 'overview' && <div className="grid gap-5 lg:grid-cols-2"><form onSubmit={saveDetails} className="space-y-3 rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold text-[#1E1B4B]">Case record</h3><label className="block text-xs font-semibold">Title<input disabled={!canWrite} maxLength={240} value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 block w-full rounded-lg border border-purple-200 px-3 py-2 text-sm disabled:bg-slate-50"/></label><label className="block text-xs font-semibold">Description<textarea disabled={!canWrite} rows={3} value={description} onChange={(e) => setDescription(e.target.value)} className="mt-1 block w-full rounded-lg border border-purple-200 px-3 py-2 text-sm disabled:bg-slate-50"/></label><div className="grid grid-cols-3 gap-2"><label className="text-xs font-semibold">Category<input disabled={!canWrite} value={category} onChange={(e) => setCategory(e.target.value)} className="mt-1 w-full rounded-lg border border-purple-200 px-2 py-2 text-xs disabled:bg-slate-50"/></label><label className="text-xs font-semibold">Priority<select disabled={!canWrite} value={priority} onChange={(e) => setPriority(e.target.value as Case['priority'])} className="mt-1 w-full rounded-lg border border-purple-200 px-2 py-2 text-xs disabled:bg-slate-50">{['low','medium','high','urgent'].map((x) => <option key={x}>{x}</option>)}</select></label><label className="text-xs font-semibold">Status<select disabled={!canWrite} value={status} onChange={(e) => setStatus(e.target.value as Case['status'])} className="mt-1 w-full rounded-lg border border-purple-200 px-2 py-2 text-xs disabled:bg-slate-50">{['open','in_review','resolved','closed'].map((x) => <option key={x}>{x}</option>)}</select></label></div><button disabled={!canWrite || busy} className="rounded-xl bg-[#7C3AED] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">Save case</button>{!canWrite && <p className="text-xs text-amber-700">Only investigators and administrators can edit or assign cases.</p>}</form>
+            <div className="space-y-4 rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold text-[#1E1B4B]">Assignment and summary</h3><div className="grid grid-cols-2 gap-3 text-xs"><div className="rounded-lg bg-purple-50 p-3"><span className="text-purple-900/60">Linked accounts</span><p className="mt-1 text-lg font-black">{current.account_count}</p></div><div className="rounded-lg bg-purple-50 p-3"><span className="text-purple-900/60">Linked findings</span><p className="mt-1 text-lg font-black">{current.finding_count}</p></div><div className="rounded-lg bg-purple-50 p-3"><span className="text-purple-900/60">Notes</span><p className="mt-1 text-lg font-black">{current.note_count}</p></div><div className="rounded-lg bg-purple-50 p-3"><span className="text-purple-900/60">Assigned investigator</span><p className="mt-1 font-bold">{current.assigned_to?.display_name || current.assigned_to?.id || 'Unassigned'}</p></div></div><form onSubmit={saveAssignment} className="space-y-2"><label className="block text-xs font-semibold">Assign to active investigator UUID<input disabled={!canWrite} value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} placeholder="UUID or leave blank to unassign" className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 font-mono text-xs disabled:bg-slate-50"/></label><button disabled={!canWrite || busy} className="rounded-xl border border-purple-200 px-4 py-2 text-xs font-bold text-purple-800 disabled:opacity-50">Update assignment</button><p className="text-[11px] text-slate-500">The backend does not expose a user directory; enter a known investigator UUID.</p></form><div className="text-[11px] text-slate-500">Created {new Date(current.created_at).toLocaleString()} · Updated {new Date(current.updated_at).toLocaleString()}</div><pre className="max-h-24 overflow-auto rounded-lg bg-slate-50 p-2 text-[10px] text-slate-500">{JSON.stringify(assignments.data ?? {}, null, 2)}</pre></div>
+          </div>}
+
+          {tab === 'evidence' && <div className="grid gap-5 lg:grid-cols-2"><section className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold text-[#1E1B4B]">Associated accounts</h3><form onSubmit={linkAccount} className="my-3 flex gap-2"><input disabled={!canWrite} value={accountId} onChange={(e) => setAccountId(e.target.value)} placeholder="Account UUID" className="min-w-0 flex-1 rounded-lg border border-purple-200 px-3 py-2 font-mono text-xs"/><button disabled={!canWrite || busy || !accountId.trim()} className="rounded-lg bg-[#7C3AED] px-3 text-xs font-bold text-white">Link</button></form>{accountLinks.loading ? <LoadingState/> : <><ErrorMessage error={accountLinks.error}/><ul className="divide-y divide-purple-50">{(accountLinks.data?.items ?? []).filter((item: CaseAccountLink) => !item.removed_at).map((item) => <li key={item.account_id} className="flex items-center justify-between gap-2 py-2 text-xs"><span className="break-all font-mono">{item.account_id}</span>{canWrite && <button onClick={() => void mutate(() => caseApi.removeAccount(datasetId, caseId, item.account_id))} className="text-rose-700">Unlink</button>}</li>)}</ul>{!accountLinks.data?.items.length && <p className="text-xs text-slate-500">No accounts linked.</p>}</>}</section><section className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold text-[#1E1B4B]">Associated findings</h3><form onSubmit={linkFinding} className="my-3 flex gap-2"><input disabled={!canWrite} value={findingId} onChange={(e) => setFindingId(e.target.value)} placeholder="Finding UUID" className="min-w-0 flex-1 rounded-lg border border-purple-200 px-3 py-2 font-mono text-xs"/><button disabled={!canWrite || busy || !findingId.trim()} className="rounded-lg bg-[#7C3AED] px-3 text-xs font-bold text-white">Link</button></form>{findingLinks.loading ? <LoadingState/> : <><ErrorMessage error={findingLinks.error}/><ul className="divide-y divide-purple-50">{(findingLinks.data?.items ?? []).filter((item: CaseFindingLink) => !item.removed_at).map((item) => <li key={item.finding_id} className="flex items-start justify-between gap-2 py-2 text-xs"><span><strong>{item.title}</strong><span className="mt-1 block text-slate-500">{item.severity} · {item.status} · {item.finding_id}</span></span>{canWrite && <button onClick={() => void mutate(() => caseApi.removeFinding(datasetId, caseId, item.finding_id))} className="text-rose-700">Unlink</button>}</li>)}</ul>{!findingLinks.data?.items.length && <p className="text-xs text-slate-500">No findings linked.</p>}</>}</section></div>}
+
+          {tab === 'notes' && <div className="space-y-4"><form onSubmit={addNote} className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold text-[#1E1B4B]">Add investigation note</h3><textarea value={noteText} onChange={(e) => setNoteText(e.target.value)} maxLength={20000} rows={3} className="mt-3 w-full rounded-lg border border-purple-200 px-3 py-2 text-sm" placeholder="Record investigative observations…"/><button disabled={busy || !noteText.trim()} className="mt-2 rounded-xl bg-[#7C3AED] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">Save note</button></form>{notes.loading ? <LoadingState/> : <><ErrorMessage error={notes.error}/><div className="space-y-3">{(notes.data?.items ?? []).filter((note: CaseNote) => !note.archived_at).map((note) => <article key={note.id} className="rounded-xl border border-purple-100 p-4"><div className="flex items-start justify-between gap-2"><div className="text-[11px] text-slate-500">{note.author?.display_name || note.author?.id || 'Unknown author'} · {new Date(note.created_at).toLocaleString()} · {note.revision_count} revisions</div><div className="flex gap-2"><button onClick={async () => { setEditingNoteId(note.id); setEditingText(note.content); }} className="text-xs font-bold text-purple-800">Edit</button>{canWrite && <button onClick={() => void mutate(() => caseApi.archiveNote(datasetId, caseId, note.id))} className="text-xs text-rose-700">Archive</button>}<button onClick={async () => { setError(null); try { const result = await caseApi.noteHistory(datasetId, caseId, note.id); setHistory(result.items); } catch (cause) { setError(cause instanceof ApiError ? cause : new ApiError('Note history could not be loaded.')); } }} className="text-xs text-purple-800">History</button></div></div>{editingNoteId === note.id ? <form onSubmit={changeNote} className="mt-3"><textarea value={editingText} onChange={(e) => setEditingText(e.target.value)} rows={3} className="w-full rounded-lg border border-purple-200 px-3 py-2 text-sm"/><div className="mt-2 flex gap-2"><button disabled={busy} className="rounded-lg bg-[#7C3AED] px-3 py-1.5 text-xs font-bold text-white">Save revision</button><button type="button" onClick={() => setEditingNoteId(null)} className="rounded-lg border border-purple-200 px-3 py-1.5 text-xs">Cancel</button></div></form> : <p className="mt-3 whitespace-pre-wrap text-sm text-[#1E1B4B]">{note.content}</p>}</article>)}</div>{!notes.data?.items.length && <p className="text-sm text-slate-500">No investigation notes yet.</p>}</>}{history && <section className="rounded-xl border border-purple-200 bg-purple-50/40 p-4"><div className="flex justify-between"><h3 className="text-sm font-bold">Note revision history</h3><button aria-label="Close note history" onClick={() => setHistory(null)}><X className="h-4 w-4"/></button></div>{history.map((version) => <div key={version.id} className="mt-3 border-t border-purple-100 pt-3"><p className="text-xs font-bold">Revision {version.revision_number} · {new Date(version.created_at).toLocaleString()}</p><p className="mt-1 whitespace-pre-wrap text-xs">{version.content}</p></div>)}</section>}</div>}
+
+          {tab === 'timeline' && <section className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold text-[#1E1B4B]">Case timeline</h3>{timeline.loading ? <LoadingState/> : <><ErrorMessage error={timeline.error}/><ol className="mt-4 space-y-3">{(timeline.data?.items ?? []).map((event: TimelineEvent) => <li key={event.id} className="border-l-2 border-purple-300 pl-4"><p className="text-xs font-bold text-[#1E1B4B]">{event.event_type.replace(/_/g, ' ')}</p><p className="mt-1 text-[11px] text-slate-500">{new Date(event.created_at).toLocaleString()} · {event.actor_name || event.actor_role || 'System'}</p><pre className="mt-1 whitespace-pre-wrap text-[11px] text-slate-600">{JSON.stringify(event.metadata, null, 2)}</pre></li>)}</ol>{!timeline.data?.items.length && <p className="mt-4 text-xs text-slate-500">No timeline events are available.</p>}</>}</section>}
+        </div>
+      </section>
+    </div>
+  );
 }
 
-export const CasesView: React.FC<CasesViewProps> = ({ onNavigateHome }) => {
-  const [selectedStatus, setSelectedStatus] = useState<CaseStatus>('All Cases');
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [cases, setCases] = useState<CaseItem[]>([]);
+export const CasesView: React.FC<{ onNavigateHome: () => void }> = ({ onNavigateHome }) => {
+  const { dataset } = useDataset();
+  const { user } = useAuth();
+  const datasetId = dataset?.id ?? '';
+  const [page, setPage] = useState(1);
+  const [status, setStatus] = useState('');
+  const [priority, setPriority] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [showCreate, setShowCreate] = useState(false);
+  const [selected, setSelected] = useState<UUID | null>(null);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('general');
+  const [createPriority, setCreatePriority] = useState<Case['priority']>('medium');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [success, setSuccess] = useState('');
+  const createDialogRef = useDialogAccessibility(showCreate, () => setShowCreate(false));
+  const canWrite = user?.role === 'ADMIN' || user?.role === 'INVESTIGATOR';
+  const list = useResource((signal) => caseApi.list(datasetId, { page, page_size: PAGE_SIZE, status: status || undefined, priority: priority || undefined, category: categoryFilter || undefined, sort_by: 'updated_at', sort_order: 'desc' }, signal), [datasetId, page, status, priority, categoryFilter]);
 
-  const {
-    register,
-    handleSubmit,
-    reset,
-    formState: { errors },
-  } = useForm<CaseFormValues>({
-    resolver: zodResolver(caseSchema),
-    defaultValues: {
-      title: '',
-      primaryAccountId: '',
-      priority: 'High',
-      notes: '',
-    },
-    mode: 'onBlur',
-  });
+  useEffect(() => { setPage(1); setSelected(null); setShowCreate(false); setError(null); setSuccess(''); }, [datasetId]);
 
-  const onSubmit = (data: CaseFormValues) => {
-    // Validated locally without hitting unconfirmed backend routes
-    const newCase: CaseItem = {
-      id: `CASE-${Date.now().toString().slice(-4)}`,
-      title: data.title,
-      primaryAccountId: data.primaryAccountId,
-      priority: data.priority,
-      status: 'Open',
-      notes: data.notes || '',
-      createdAt: 'Just now',
-    };
-
-    setCases((prev) => [newCase, ...prev]);
-    setIsModalOpen(false);
-    reset();
+  const createCase = async (event: React.FormEvent) => {
+    event.preventDefault(); if (!title.trim() || busy) return;
+    setBusy(true); setError(null); setSuccess('');
+    try {
+      const created = await caseApi.create(datasetId, { title: title.trim(), description: description.trim() || undefined, category: category.trim() || 'general', priority: createPriority });
+      setTitle(''); setDescription(''); setCategory('general'); setCreatePriority('medium'); setShowCreate(false); setSelected(created.id); setSuccess('Case created successfully.'); list.reload();
+    } catch (cause) { setError(cause instanceof ApiError ? cause : new ApiError('Case could not be created.')); }
+    finally { setBusy(false); }
   };
 
-  const filteredCases = cases.filter((c) => {
-    if (selectedStatus === 'All Cases') return true;
-    return c.status === selectedStatus;
-  });
+  const archive = async (item: Case) => {
+    if (busy || !window.confirm(`Archive “${item.title}”? Evidence will be retained.`)) return;
+    setBusy(true); setError(null); setSuccess('');
+    try { await caseApi.archive(datasetId, item.id); list.reload(); setSuccess('Case archived. Its evidence is retained.'); }
+    catch (cause) { setError(cause instanceof ApiError ? cause : new ApiError('Case could not be archived.')); }
+    finally { setBusy(false); }
+  };
 
   return (
     <div className="space-y-6 antialiased">
-      {/* View Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-black text-[#1E1B4B] tracking-tight">
-              Investigation Cases
-            </h1>
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-purple-100 text-[#7C3AED] border border-purple-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#7C3AED]" />
-              Dossier Manager
-            </span>
-          </div>
-          <p className="text-sm text-purple-900/60 font-medium mt-1">
-            Compliance and fraud analyst case management dossiers
-          </p>
-        </div>
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><div className="flex items-center gap-3"><h1 className="text-2xl font-black text-[#1E1B4B]">Investigation Cases</h1><span className="rounded-full border border-purple-200 bg-purple-100 px-3 py-1 text-xs font-semibold text-[#7C3AED]">Dossier Manager</span></div><p className="mt-1 text-sm text-purple-900/60">Persisted cases for {dataset?.name}</p></div><div className="flex gap-2"><button onClick={() => list.reload()} aria-label="Refresh cases" className="rounded-xl border border-purple-200 p-2 text-purple-800"><RefreshCw className="h-4 w-4"/></button><button onClick={onNavigateHome} className="rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-bold text-[#6D28D9]">← Back to Overview</button><button onClick={() => setShowCreate(true)} disabled={!canWrite} title={!canWrite ? 'Only investigators and administrators can create cases.' : undefined} className="inline-flex items-center gap-2 rounded-xl bg-[#7C3AED] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"><Plus className="h-4 w-4"/>New case</button></div></div>
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-purple-200/80 bg-white p-4 shadow-sm"><label className="text-xs font-bold text-purple-900/70">Status<select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="ml-2 rounded-lg border border-purple-200 px-3 py-2"><option value="">All statuses</option>{['open','in_review','resolved','closed'].map((x) => <option key={x}>{x}</option>)}</select></label><label className="text-xs font-bold text-purple-900/70">Priority<select value={priority} onChange={(e) => { setPriority(e.target.value); setPage(1); }} className="ml-2 rounded-lg border border-purple-200 px-3 py-2"><option value="">All priorities</option>{['low','medium','high','urgent'].map((x) => <option key={x}>{x}</option>)}</select></label><label className="text-xs font-bold text-purple-900/70">Category<input value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }} placeholder="All categories" className="ml-2 w-36 rounded-lg border border-purple-200 px-3 py-2 font-normal"/></label><span className="ml-auto text-xs text-slate-500">{list.data?.total ?? 0} matching cases</span></div>
+      <ErrorMessage error={error ?? list.error}/>{success && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{success}</p>}
+      {list.loading && !list.data ? <LoadingState label="Loading investigation cases…"/> : <div className="overflow-hidden rounded-2xl border border-purple-200/80 bg-white shadow-sm"><div className="overflow-x-auto"><table className="min-w-full text-left text-xs"><thead className="bg-purple-50/70 text-[10px] uppercase tracking-wide text-purple-900/60"><tr>{['Case', 'Status', 'Priority', 'Assignee', 'Accounts', 'Findings', 'Updated', 'Actions'].map((x) => <th key={x} className="px-4 py-3">{x}</th>)}</tr></thead><tbody className="divide-y divide-purple-50">{(list.data?.items ?? []).map((item) => <tr key={item.id} className="hover:bg-purple-50/40"><td className="px-4 py-3"><button onClick={() => setSelected(item.id)} className="text-left font-bold text-[#6D28D9] underline decoration-purple-200">{item.title}</button><span className="mt-1 block max-w-64 truncate text-slate-500">{item.description || item.category}</span></td><td className="px-4 py-3 capitalize">{item.status.replace(/_/g, ' ')}</td><td className="px-4 py-3 capitalize">{item.priority}</td><td className="px-4 py-3">{item.assigned_to?.display_name || (item.assigned_to_id ? item.assigned_to_id.slice(0, 8) : 'Unassigned')}</td><td className="px-4 py-3">{item.account_count}</td><td className="px-4 py-3">{item.finding_count}</td><td className="whitespace-nowrap px-4 py-3">{new Date(item.updated_at).toLocaleDateString()}</td><td className="px-4 py-3">{canWrite && !item.archived_at && <button disabled={busy} onClick={() => void archive(item)} className="font-semibold text-rose-700 disabled:opacity-50">Archive</button>}</td></tr>)}</tbody></table></div>{!list.data?.items.length && <p className="p-10 text-center text-sm text-slate-500">No cases are available for this dataset and filter.</p>}{list.data && <Pagination page={list.data.page} totalPages={list.data.total_pages} change={setPage}/>}</div>}
 
-        <div className="flex items-center gap-2.5 self-start sm:self-auto">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-mono text-[#5B21B6] bg-white border border-purple-200/80 font-semibold shadow-sm">
-            <span className="h-2 w-2 rounded-full bg-[#7C3AED] animate-pulse" />
-            Ready for FastAPI /api/v1/cases persistence models
-          </div>
-          <button
-            onClick={onNavigateHome}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[#6D28D9] bg-purple-50 hover:bg-purple-100 border border-purple-200/80 transition shadow-sm"
-          >
-            &larr; Back to Overview
-          </button>
-        </div>
-      </div>
-
-      {/* Top Controls: Status Tabs & New Case Button */}
-      <div className="bg-white rounded-2xl border border-purple-200/80 p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        {/* Status Tabs */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              'All Cases',
-              'Open',
-              'In Review',
-              'Escalated / SAR Filed',
-              'Closed',
-            ] as CaseStatus[]
-          ).map((status) => (
-            <button
-              key={status}
-              onClick={() => setSelectedStatus(status)}
-              className={`px-3 py-1.5 text-xs font-bold rounded-xl transition ${
-                selectedStatus === status
-                  ? 'bg-[#7C3AED] text-white shadow-sm'
-                  : 'bg-purple-50/50 text-purple-900/70 hover:bg-purple-100/70 hover:text-[#1E1B4B]'
-              }`}
-            >
-              {status}
-            </button>
-          ))}
-        </div>
-
-        {/* New Investigation Case Button */}
-        <button
-          onClick={() => {
-            reset();
-            setIsModalOpen(true);
-          }}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] hover:from-[#5B21B6] hover:to-[#6D28D9] text-white shadow-lg shadow-purple-600/25 transition hover:scale-[1.01] active:scale-[0.99] self-start md:self-auto"
-        >
-          <Plus className="h-4 w-4" />
-          <span>New Investigation Case</span>
-        </button>
-      </div>
-
-      {/* Cases Content Area: Dossier Cards or Empty State */}
-      <div className="bg-white rounded-2xl border border-purple-200/80 shadow-sm overflow-hidden relative p-6">
-        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#5B21B6] via-[#7C3AED] to-[#9333EA]" />
-
-        {filteredCases.length === 0 ? (
-          /* Clean Empty State */
-          <div className="py-16 text-center max-w-md mx-auto flex flex-col items-center">
-            <div className="h-16 w-16 rounded-2xl bg-[#F4F0FF] border border-purple-200 text-[#7C3AED] flex items-center justify-center mb-4 shadow-inner">
-              <FolderSearch className="h-7 w-7" />
-            </div>
-            <h3 className="text-base font-extrabold text-[#1E1B4B]">
-              No Investigation Dossiers Created Yet
-            </h3>
-            <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-              Create a new investigation case dossier or wait for automated rule escalations from the backend.
-            </p>
-            <div className="mt-5 flex items-center gap-3">
-              <button
-                onClick={() => {
-                  reset();
-                  setIsModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-sm transition"
-              >
-                <FolderPlus className="h-4 w-4" />
-                <span>Create Case Dossier</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          /* Active Dossiers Grid */
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredCases.map((item) => (
-              <div
-                key={item.id}
-                className="p-5 rounded-2xl bg-purple-50/30 border border-purple-200 hover:border-[#7C3AED] hover:shadow-md transition space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-mono font-bold text-[#5B21B6] bg-white px-2 py-0.5 rounded border border-purple-200">
-                    {item.id}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                      item.priority === 'Critical'
-                        ? 'bg-rose-100 text-rose-700 border border-rose-200'
-                        : item.priority === 'High'
-                        ? 'bg-orange-100 text-orange-700 border border-orange-200'
-                        : item.priority === 'Medium'
-                        ? 'bg-amber-100 text-amber-700 border border-amber-200'
-                        : 'bg-purple-100 text-purple-700 border border-purple-200'
-                    }`}
-                  >
-                    {item.priority} Priority
-                  </span>
-                </div>
-
-                <div>
-                  <h4 className="text-sm font-extrabold text-[#1E1B4B]">
-                    {item.title}
-                  </h4>
-                  <div className="text-xs font-mono text-purple-900/60 font-medium mt-1">
-                    Subject: {item.primaryAccountId}
-                  </div>
-                </div>
-
-                {item.notes && (
-                  <p className="text-xs text-slate-500 line-clamp-2">
-                    {item.notes}
-                  </p>
-                )}
-
-                <div className="pt-2 border-t border-purple-100 flex items-center justify-between text-[11px] text-purple-900/60">
-                  <span>Status: {item.status}</span>
-                  <span className="font-semibold">{item.createdAt}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* "New Investigation Case" Modal / Drawer Form */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-purple-300 shadow-2xl max-w-md w-full overflow-hidden animate-in fade-in-50 zoom-in-95 duration-150">
-            {/* Modal Header */}
-            <div className="h-16 px-6 bg-gradient-to-r from-[#28144B] to-[#5B21B6] text-white flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <FolderPlus className="h-5 w-5 text-purple-200" />
-                <h3 className="text-base font-bold text-white">
-                  Create Investigation Case
-                </h3>
-              </div>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="p-1.5 rounded-lg text-purple-200 hover:text-white hover:bg-white/10"
-                aria-label="Close modal"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Modal Form */}
-            <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4" noValidate>
-              {/* Case Title */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="case-title"
-                  className="block text-xs font-bold text-[#1E1B4B] uppercase tracking-wider"
-                >
-                  Case Title
-                </label>
-                <input
-                  id="case-title"
-                  type="text"
-                  placeholder="e.g. Circular Flow Cluster 48B"
-                  {...register('title')}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border ${
-                    errors.title
-                      ? 'border-rose-400 bg-rose-50/40 text-rose-900'
-                      : 'border-purple-200/80 bg-purple-50/30 text-[#1E1B4B] focus:border-[#7C3AED]'
-                  } placeholder:text-purple-900/40 focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30 focus:bg-white transition`}
-                />
-                {errors.title && (
-                  <p role="alert" className="text-[11px] font-semibold text-rose-600">
-                    {errors.title.message}
-                  </p>
-                )}
-              </div>
-
-              {/* Primary Account ID */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="primary-account-id"
-                  className="block text-xs font-bold text-[#1E1B4B] uppercase tracking-wider"
-                >
-                  Primary Account ID
-                </label>
-                <input
-                  id="primary-account-id"
-                  type="text"
-                  placeholder="e.g. ACC-8821-MULE"
-                  {...register('primaryAccountId')}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border ${
-                    errors.primaryAccountId
-                      ? 'border-rose-400 bg-rose-50/40 text-rose-900'
-                      : 'border-purple-200/80 bg-purple-50/30 text-[#1E1B4B] focus:border-[#7C3AED]'
-                  } placeholder:text-purple-900/40 focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30 focus:bg-white transition`}
-                />
-                {errors.primaryAccountId && (
-                  <p role="alert" className="text-[11px] font-semibold text-rose-600">
-                    {errors.primaryAccountId.message}
-                  </p>
-                )}
-              </div>
-
-              {/* Priority */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="case-priority"
-                  className="block text-xs font-bold text-[#1E1B4B] uppercase tracking-wider"
-                >
-                  Priority
-                </label>
-                <select
-                  id="case-priority"
-                  {...register('priority')}
-                  className="w-full px-3.5 py-2 text-xs font-bold text-[#1E1B4B] rounded-xl border border-purple-200/80 bg-purple-50/30 focus:border-[#7C3AED] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30 focus:bg-white transition cursor-pointer"
-                >
-                  <option value="Low">Low</option>
-                  <option value="Medium">Medium</option>
-                  <option value="High">High</option>
-                  <option value="Critical">Critical</option>
-                </select>
-              </div>
-
-              {/* Analyst Notes */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="analyst-notes"
-                  className="block text-xs font-bold text-[#1E1B4B] uppercase tracking-wider"
-                >
-                  Analyst Notes
-                </label>
-                <textarea
-                  id="analyst-notes"
-                  rows={3}
-                  placeholder="Describe initial anomaly observations, layering hops, or linked counterparty accounts..."
-                  {...register('notes')}
-                  className="w-full px-3.5 py-2 text-xs rounded-xl border border-purple-200/80 bg-purple-50/30 text-[#1E1B4B] placeholder:text-purple-900/40 focus:border-[#7C3AED] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30 focus:bg-white transition resize-none"
-                />
-              </div>
-
-              {/* Actions */}
-              <div className="pt-2 flex items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] hover:from-[#5B21B6] hover:to-[#6D28D9] shadow-md transition"
-                >
-                  Save Dossier
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {showCreate && <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowCreate(false); }}><section ref={createDialogRef as React.Ref<HTMLElement>} role="dialog" aria-modal="true" aria-labelledby="case-create-title" tabIndex={-1} className="w-full max-w-xl rounded-2xl border border-purple-200 bg-white p-6 shadow-2xl"><div className="flex items-start justify-between"><div><h2 id="case-create-title" className="text-lg font-extrabold text-[#1E1B4B]">Create investigation case</h2><p className="mt-1 text-xs text-slate-500">Case changes and evidence links are persisted in the selected dataset.</p></div><button aria-label="Close case form" onClick={() => setShowCreate(false)}><X className="h-4 w-4"/></button></div><form onSubmit={createCase} className="mt-5 space-y-3"><label className="block text-xs font-bold">Case title<input required maxLength={240} value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 text-sm"/></label><label className="block text-xs font-bold">Description<textarea maxLength={10000} rows={3} value={description} onChange={(e) => setDescription(e.target.value)} className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 text-sm"/></label><div className="grid grid-cols-2 gap-3"><label className="block text-xs font-bold">Category<input maxLength={100} value={category} onChange={(e) => setCategory(e.target.value)} className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 text-sm"/></label><label className="block text-xs font-bold">Priority<select value={createPriority} onChange={(e) => setCreatePriority(e.target.value as Case['priority'])} className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 text-sm">{['low','medium','high','urgent'].map((x) => <option key={x}>{x}</option>)}</select></label></div><ErrorMessage error={error}/><div className="flex justify-end gap-2 pt-3"><button type="button" onClick={() => setShowCreate(false)} className="rounded-xl border border-purple-200 px-4 py-2 text-xs font-bold">Cancel</button><button disabled={busy || !title.trim()} className="rounded-xl bg-[#7C3AED] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{busy ? 'Saving…' : 'Create case'}</button></div></form></section></div>}
+      {selected && <CaseDetailPanel datasetId={datasetId} caseId={selected} canWrite={canWrite} onClose={() => setSelected(null)} onChanged={list.reload}/>}
     </div>
   );
 };

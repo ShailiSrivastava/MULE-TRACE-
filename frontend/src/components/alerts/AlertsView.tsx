@@ -1,305 +1,78 @@
-import React, { useState } from 'react';
-import {
-  AlertTriangle,
-  AlertOctagon,
-  ShieldAlert,
-  Info,
-  Filter,
-  ArrowRight,
-  Search,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { accountApi, findingApi, transactionApi } from '../../services/api';
+import { ApiError } from '../../services/http';
+import type { Account, Finding, FindingDetail, FindingStatus, Severity, Transaction, UUID } from '../../services/types';
+import { useAuth } from '../../auth/AuthContext';
+import { useDataset } from '../../datasets/DatasetContext';
+import { ErrorMessage, LoadingState, useResource } from '../../lib/use-resource';
+import { isUuid } from '../../lib/identifiers';
+import { useDialogAccessibility } from '../../lib/dialog-accessibility';
 
-export type AlertSeverity = 'All' | 'Critical' | 'High' | 'Medium' | 'Low';
+const PAGE_SIZE = 25;
 
-export interface AlertItem {
-  alert_id: string;
-  pattern_type: string;
-  primary_account: string;
-  risk_score: number;
-  detected_at: string;
-  status: 'New' | 'Investigating' | 'Dismissed';
-  severity: 'Critical' | 'High' | 'Medium' | 'Low';
-}
+export const AlertsView: React.FC<{ onNavigateHome: () => void }> = ({ onNavigateHome }) => {
+  const { dataset } = useDataset();
+  const { user } = useAuth();
+  const datasetId = dataset?.id ?? '';
+  const canManage = user?.role === 'ADMIN' || user?.role === 'INVESTIGATOR';
+  const [page, setPage] = useState(1);
+  const [category, setCategory] = useState('');
+  const [detector, setDetector] = useState('');
+  const [severity, setSeverity] = useState('');
+  const [status, setStatus] = useState('');
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [selectedId, setSelectedId] = useState<UUID | null>(null);
+  const [localSearch, setLocalSearch] = useState('');
+  const [assignmentId, setAssignmentId] = useState('');
+  const [reason, setReason] = useState('');
+  const [mutationBusy, setMutationBusy] = useState(false);
+  const [mutationError, setMutationError] = useState<ApiError | null>(null);
+  const [mutationSuccess, setMutationSuccess] = useState('');
+  const [evidenceAccountId, setEvidenceAccountId] = useState<UUID | null>(null);
+  const [evidenceTransactionId, setEvidenceTransactionId] = useState<UUID | null>(null);
+  const detailDialogRef = useDialogAccessibility(Boolean(selectedId), () => setSelectedId(null));
+  const filters = { page, page_size: PAGE_SIZE, category: category || undefined, severity: severity || undefined, status: status || undefined, sort_by: 'last_detected_at' as const, sort_order: sortOrder };
+  const list = useResource((signal) => findingApi.list(datasetId, filters, signal), [datasetId, page, category, severity, status, sortOrder]);
+  const detail = useResource((signal) => selectedId ? findingApi.get(datasetId, selectedId, signal) : Promise.resolve(null), [datasetId, selectedId]);
+  const evidenceAccount = useResource((signal) => evidenceAccountId ? accountApi.get(datasetId, evidenceAccountId, signal) : Promise.resolve(null), [datasetId, evidenceAccountId]);
+  const evidenceTransaction = useResource((signal) => evidenceTransactionId ? transactionApi.get(datasetId, evidenceTransactionId, signal) : Promise.resolve(null), [datasetId, evidenceTransactionId]);
 
-interface AlertsViewProps {
-  onNavigateHome: () => void;
-}
+  useEffect(() => { setPage(1); setSelectedId(null); setEvidenceAccountId(null); setEvidenceTransactionId(null); }, [datasetId]);
 
-export const AlertsView: React.FC<AlertsViewProps> = ({ onNavigateHome }) => {
-  const [selectedSeverity, setSelectedSeverity] = useState<AlertSeverity>('All');
-  const [searchTerm, setSearchTerm] = useState('');
-
-  // By default, no alerts are hardcoded - awaiting backend telemetry stream
-  const alerts: AlertItem[] = [];
-
-  // Severity counts initialized at 0
-  const severityCounts = {
-    Critical: 0,
-    High: 0,
-    Medium: 0,
-    Low: 0,
+  const filtered = (list.data?.items ?? []).filter((item: Finding) => {
+    const term = localSearch.trim().toLocaleLowerCase();
+    return (!detector || item.detector_name === detector) && (!term || [item.title, item.detector_name, item.category, item.id, item.explanation].some((value) => value.toLocaleLowerCase().includes(term)));
+  });
+  const mutate = async (operation: () => Promise<FindingDetail>) => {
+    if (!selectedId) return;
+    if (mutationBusy) return;
+    setMutationBusy(true); setMutationError(null); setMutationSuccess('');
+    try { await operation(); detail.reload(); list.reload(); setMutationSuccess('Finding changes saved.'); }
+    catch (error) { setMutationError(error instanceof ApiError ? error : new ApiError('Finding could not be updated.')); }
+    finally { setMutationBusy(false); }
+  };
+  const saveAssignment = (event: React.FormEvent) => {
+    event.preventDefault();
+    const value = assignmentId.trim();
+    if (value && !isUuid(value)) { setMutationError(new ApiError('Enter a valid investigator UUID or leave the field blank to unassign.')); setMutationSuccess(''); return; }
+    if (selectedId) void mutate(() => findingApi.assign(datasetId, selectedId, value || null));
   };
 
-  const filteredAlerts = alerts.filter((alert) => {
-    const matchesSeverity =
-      selectedSeverity === 'All' || alert.severity === selectedSeverity;
-    const matchesSearch =
-      searchTerm === '' ||
-      alert.alert_id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      alert.primary_account.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      alert.pattern_type.toLowerCase().includes(searchTerm.toLowerCase());
-    return matchesSeverity && matchesSearch;
-  });
+  const renderDetail = (item: FindingDetail) => (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-3 sm:p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedId(null); }}>
+      <section ref={detailDialogRef as React.Ref<HTMLElement>} role="dialog" aria-modal="true" aria-labelledby="finding-title" tabIndex={-1} className="max-h-[92vh] w-full max-w-4xl overflow-auto rounded-2xl border border-purple-200 bg-white shadow-2xl"><div className="sticky top-0 z-10 flex items-start justify-between border-b border-purple-100 bg-white p-5"><div><span className="text-[10px] font-bold uppercase tracking-wide text-purple-700">{item.detector_name} · {item.detector_version} · {item.severity}</span><h2 id="finding-title" className="mt-1 text-lg font-extrabold text-[#1E1B4B]">{item.title}</h2><p className="mt-1 break-all font-mono text-[10px] text-slate-500">{item.id}</p></div><button aria-label="Close finding details" onClick={() => setSelectedId(null)} className="rounded-lg p-2 text-slate-500 hover:bg-purple-50"><X className="h-4 w-4"/></button></div><div className="space-y-5 p-5"><p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">A detection finding is an investigative lead. It is not proof of financial crime. Risk scores are prioritization signals, not probabilities.</p><ErrorMessage error={detail.error ?? mutationError}/>{mutationSuccess && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{mutationSuccess}</p>}<div className="grid gap-4 lg:grid-cols-2"><section className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold">Finding explanation</h3><p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">{item.explanation}</p><div className="mt-4 grid grid-cols-2 gap-2 text-xs"><p>Status: <strong>{item.status}</strong></p><p>Risk: <strong>{item.risk_level ?? 'Not scored'}</strong></p><p>Risk score: <strong>{item.risk_score ?? 'Not scored'}</strong></p><p>Accounts: <strong>{item.account_count}</strong></p><p>Transactions: <strong>{item.transaction_count}</strong></p><p>Detected: <strong>{new Date(item.last_detected_at).toLocaleString()}</strong></p></div></section><section className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold">Evidence references</h3><h4 className="mt-3 text-[10px] font-bold uppercase text-slate-500">Accounts</h4><div className="mt-1 space-y-1">{item.accounts.map((reference) => <button key={reference.account_id} onClick={() => { setEvidenceAccountId(reference.account_id); setEvidenceTransactionId(null); }} className="block break-all text-left font-mono text-xs text-purple-800 underline">{reference.relationship_role}: {reference.account_id}</button>)}</div><h4 className="mt-3 text-[10px] font-bold uppercase text-slate-500">Transactions</h4><div className="mt-1 space-y-1">{item.transactions.map((reference) => <button key={reference.transaction_id} onClick={() => { setEvidenceTransactionId(reference.transaction_id); setEvidenceAccountId(null); }} className="block break-all text-left font-mono text-xs text-purple-800 underline">{reference.evidence_role}: {reference.transaction_id}</button>)}</div><h4 className="mt-3 text-[10px] font-bold uppercase text-slate-500">Parameters and evidence</h4><pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-[10px]">{JSON.stringify({ parameters: item.parameters, evidence: item.evidence, observations: item.observations }, null, 2)}</pre></section></div>
+            {(evidenceAccountId || evidenceTransactionId) && <section className="rounded-xl border border-purple-200 bg-purple-50/50 p-4"><div className="flex items-center justify-between"><h3 className="text-sm font-bold">Persisted evidence detail</h3><button onClick={() => { setEvidenceAccountId(null); setEvidenceTransactionId(null); }} className="text-xs text-purple-800">Clear</button></div>{evidenceAccountId && (evidenceAccount.loading ? <LoadingState label="Loading account evidence…"/> : evidenceAccount.error ? <ErrorMessage error={evidenceAccount.error}/> : evidenceAccount.data && <dl className="mt-3 grid gap-2 sm:grid-cols-2">{Object.entries(evidenceAccount.data as Account).map(([key, value]) => <div key={key} className="rounded-lg bg-white p-2 text-xs"><dt className="font-semibold text-slate-500">{key.replace(/_/g, ' ')}</dt><dd className="mt-1 break-all">{typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—')}</dd></div>)}</dl>)}{evidenceTransactionId && (evidenceTransaction.loading ? <LoadingState label="Loading transaction evidence…"/> : evidenceTransaction.error ? <ErrorMessage error={evidenceTransaction.error}/> : evidenceTransaction.data && <dl className="mt-3 grid gap-2 sm:grid-cols-2">{Object.entries(evidenceTransaction.data as Transaction).filter(([key]) => key !== 'metadata').map(([key, value]) => <div key={key} className="rounded-lg bg-white p-2 text-xs"><dt className="font-semibold text-slate-500">{key.replace(/_/g, ' ')}</dt><dd className="mt-1 break-all">{String(value ?? '—')}</dd></div>)}</dl>)}</section>}
+            <div className="grid gap-4 lg:grid-cols-2"><section className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold">Lifecycle and assignment</h3><label className="mt-3 block text-xs font-semibold">Status<select aria-label="Finding status" disabled={!canManage || mutationBusy} value={item.status} onChange={(e) => void mutate(() => findingApi.setStatus(datasetId, item.id, e.target.value, reason || undefined))} className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 text-xs">{(['NEW','REVIEWING','RESOLVED','DISMISSED'] as FindingStatus[]).map((value) => <option key={value}>{value}</option>)}</select></label><label className="mt-2 block text-xs font-semibold">Reason for status change<input value={reason} onChange={(e) => setReason(e.target.value)} disabled={!canManage} maxLength={2000} className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 text-xs"/></label><form onSubmit={saveAssignment} className="mt-3"><label className="block text-xs font-semibold">Investigator UUID<input value={assignmentId} onChange={(e) => setAssignmentId(e.target.value)} disabled={!canManage} placeholder="UUID or blank to unassign" className="mt-1 w-full rounded-lg border border-purple-200 px-3 py-2 font-mono text-xs"/></label><button disabled={!canManage || mutationBusy} className="mt-2 rounded-lg border border-purple-200 px-3 py-2 text-xs font-bold text-purple-800">Save assignment</button><p className="mt-2 text-[10px] text-slate-500">Only administrators and investigators can change finding lifecycle or assignment.</p></form></section><section className="rounded-xl border border-purple-100 p-4"><h3 className="text-sm font-bold">Status history</h3><div className="mt-2 space-y-2">{item.status_history.map((entry) => <div key={entry.id} className="border-l-2 border-purple-300 pl-3 text-xs"><strong>{entry.from_status ?? 'Created'} → {entry.to_status}</strong><p className="mt-1 text-slate-500">{new Date(entry.changed_at).toLocaleString()} {entry.reason ? `· ${entry.reason}` : ''}</p></div>)}</div>{!item.status_history.length && <p className="mt-2 text-xs text-slate-500">No status changes recorded.</p>}</section></div>
+        </div></section>
+    </div>
+  );
 
   return (
-    <div className="space-y-6 antialiased">
-      {/* View Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-black text-[#1E1B4B] tracking-tight">
-              Suspicious Alerts
-            </h1>
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-700 border border-rose-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" />
-              Live Triage
-            </span>
-          </div>
-          <p className="text-sm text-purple-900/60 font-medium mt-1">
-            Heuristic and machine learning financial anomaly detections
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5 self-start sm:self-auto">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-mono text-[#5B21B6] bg-white border border-purple-200/80 font-semibold shadow-sm">
-            <span className="h-2 w-2 rounded-full bg-[#7C3AED] animate-pulse" />
-            Ready for FastAPI /api/v1/alerts streaming endpoints
-          </div>
-          <button
-            onClick={onNavigateHome}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[#6D28D9] bg-purple-50 hover:bg-purple-100 border border-purple-200/80 transition shadow-sm"
-          >
-            &larr; Back to Overview
-          </button>
-        </div>
-      </div>
-
-      {/* Severity Summary Strip (Critical, High, Medium, Low initialized at 0) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Critical Card */}
-        <div className="bg-white rounded-2xl p-4 border border-rose-200 shadow-sm relative overflow-hidden group hover:shadow-md transition">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-rose-500" />
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-rose-700 uppercase tracking-wider">
-              Critical
-            </span>
-            <div className="h-8 w-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
-              <AlertOctagon className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-2xl font-black text-[#1E1B4B]">
-              {severityCounts.Critical}
-            </span>
-            <span className="text-[10px] text-rose-600 font-bold bg-rose-50 px-2 py-0.5 rounded-full">
-              P0 Severity
-            </span>
-          </div>
-        </div>
-
-        {/* High Card */}
-        <div className="bg-white rounded-2xl p-4 border border-orange-200 shadow-sm relative overflow-hidden group hover:shadow-md transition">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-orange-500" />
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-orange-700 uppercase tracking-wider">
-              High
-            </span>
-            <div className="h-8 w-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center">
-              <AlertTriangle className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-2xl font-black text-[#1E1B4B]">
-              {severityCounts.High}
-            </span>
-            <span className="text-[10px] text-orange-600 font-bold bg-orange-50 px-2 py-0.5 rounded-full">
-              P1 Severity
-            </span>
-          </div>
-        </div>
-
-        {/* Medium Card */}
-        <div className="bg-white rounded-2xl p-4 border border-amber-200 shadow-sm relative overflow-hidden group hover:shadow-md transition">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-amber-500" />
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-amber-700 uppercase tracking-wider">
-              Medium
-            </span>
-            <div className="h-8 w-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-              <ShieldAlert className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-2xl font-black text-[#1E1B4B]">
-              {severityCounts.Medium}
-            </span>
-            <span className="text-[10px] text-amber-600 font-bold bg-amber-50 px-2 py-0.5 rounded-full">
-              P2 Severity
-            </span>
-          </div>
-        </div>
-
-        {/* Low Card */}
-        <div className="bg-white rounded-2xl p-4 border border-purple-200 shadow-sm relative overflow-hidden group hover:shadow-md transition">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-[#7C3AED]" />
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-purple-700 uppercase tracking-wider">
-              Low
-            </span>
-            <div className="h-8 w-8 rounded-xl bg-purple-50 text-[#7C3AED] flex items-center justify-center">
-              <Info className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-2xl font-black text-[#1E1B4B]">
-              {severityCounts.Low}
-            </span>
-            <span className="text-[10px] text-purple-600 font-bold bg-purple-50 px-2 py-0.5 rounded-full">
-              P3 Severity
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Filterable Toolbar: Severity Filter Pills & Search */}
-      <div className="bg-white rounded-2xl border border-purple-200/80 p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        {/* Severity Filter Pills */}
-        <div className="flex items-center gap-2">
-          <Filter className="h-4 w-4 text-[#7C3AED]" />
-          <span className="text-[11px] font-bold text-purple-950 uppercase tracking-wider">
-            Severity:
-          </span>
-          {(['All', 'Critical', 'High', 'Medium'] as AlertSeverity[]).map((severity) => (
-            <button
-              key={severity}
-              onClick={() => setSelectedSeverity(severity)}
-              className={`px-3 py-1 text-xs font-bold rounded-xl transition ${
-                selectedSeverity === severity
-                  ? 'bg-[#7C3AED] text-white shadow-sm'
-                  : 'bg-purple-50/60 text-purple-900/70 hover:bg-purple-100 hover:text-[#1E1B4B]'
-              }`}
-            >
-              {severity}
-            </button>
-          ))}
-        </div>
-
-        {/* Search Input */}
-        <div className="relative w-full md:max-w-xs">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-purple-900/40" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search by Alert ID, Account, or Pattern..."
-            className="w-full pl-9 pr-8 py-1.5 text-xs rounded-xl bg-purple-50/40 border border-purple-200/80 text-[#1E1B4B] placeholder:text-purple-900/40 focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30 focus:border-[#7C3AED] focus:bg-white transition"
-          />
-          {searchTerm && (
-            <button
-              onClick={() => setSearchTerm('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-900/40 hover:text-purple-900"
-              aria-label="Clear search"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Filterable Alert Triage Table & Empty State */}
-      <div className="bg-white rounded-2xl border border-purple-200/80 shadow-sm overflow-hidden relative">
-        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-rose-500 via-[#7C3AED] to-[#9333EA]" />
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-purple-100 bg-[#FAF8FF] text-purple-900/70 font-bold uppercase tracking-wider text-[10px]">
-                <th className="py-3.5 px-4 font-bold">Alert ID</th>
-                <th className="py-3.5 px-4 font-bold">Pattern Type</th>
-                <th className="py-3.5 px-4 font-bold">Primary Account</th>
-                <th className="py-3.5 px-4 font-bold">Risk Score</th>
-                <th className="py-3.5 px-4 font-bold">Detected At</th>
-                <th className="py-3.5 px-4 font-bold">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredAlerts.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-16 px-4 text-center">
-                    <div className="flex flex-col items-center justify-center max-w-md mx-auto space-y-3">
-                      <div className="h-16 w-16 rounded-2xl bg-[#F4F0FF] border border-purple-200 text-[#7C3AED] flex items-center justify-center shadow-inner">
-                        <AlertTriangle className="h-7 w-7" />
-                      </div>
-                      <h3 className="text-base font-extrabold text-[#1E1B4B]">
-                        No Active Suspicious Alerts — Awaiting backend detection engine stream
-                      </h3>
-                      <p className="text-xs text-slate-500 leading-relaxed">
-                        The heuristic anomaly detector and AI pattern recognition feeds are idle. When automated rule engines flag high-velocity structuring or circular flows, triage tickets will queue here.
-                      </p>
-                      <div className="pt-2">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono text-[#5B21B6] bg-[#F4F0FF] border border-purple-200 font-semibold">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#7C3AED]" />
-                          FastAPI /api/v1/alerts: Standing By
-                        </span>
-                      </div>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                filteredAlerts.map((alert) => (
-                  <tr
-                    key={alert.alert_id}
-                    className="border-b border-purple-50 hover:bg-[#FAF8FF] transition-colors"
-                  >
-                    <td className="py-3 px-4 font-mono font-bold text-[#1E1B4B]">
-                      {alert.alert_id}
-                    </td>
-                    <td className="py-3 px-4 font-semibold text-purple-950">
-                      {alert.pattern_type}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[#1E1B4B]">
-                      {alert.primary_account}
-                    </td>
-                    <td className="py-3 px-4 font-black text-rose-600">
-                      {alert.risk_score} / 100
-                    </td>
-                    <td className="py-3 px-4 text-slate-500">
-                      {alert.detected_at}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-[#7C3AED] border border-purple-200">
-                        {alert.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Footer */}
-        <div className="p-4 border-t border-purple-100 bg-[#FAF8FF] flex flex-col sm:flex-row sm:items-center justify-between text-xs text-purple-900/60 font-medium gap-2">
-          <span>Active Severity Filter: {selectedSeverity}</span>
-          <button
-            onClick={onNavigateHome}
-            className="text-[#7C3AED] hover:underline font-bold inline-flex items-center gap-1"
-          >
-            Overview Dashboard <ArrowRight className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
+    <div className="space-y-6 antialiased"><div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><div className="flex items-center gap-3"><h1 className="text-2xl font-black text-[#1E1B4B]">Findings &amp; Alerts</h1><span className="rounded-full border border-purple-200 bg-purple-100 px-3 py-1 text-xs font-semibold text-[#7C3AED]">Persisted findings</span></div><p className="mt-1 text-sm text-purple-900/60">Detection results for {dataset?.name} · findings indicate leads and require investigation</p></div><button onClick={onNavigateHome} className="self-start rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-bold text-[#6D28D9]">← Back to Overview</button></div>
+      <div className="grid gap-3 rounded-2xl border border-purple-200/80 bg-white p-4 shadow-sm sm:grid-cols-2 xl:grid-cols-6"><label className="text-[11px] font-bold uppercase text-purple-900/60">Category<select value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }} className="mt-1 block w-full rounded-lg border border-purple-200 px-2.5 py-2 text-xs normal-case"><option value="">All categories</option>{Array.from(new Set(list.data?.items.map((item) => item.category) ?? [])).map((value) => <option key={value}>{value}</option>)}</select></label><label className="text-[11px] font-bold uppercase text-purple-900/60">Detector (loaded page)<select value={detector} onChange={(e) => setDetector(e.target.value)} className="mt-1 block w-full rounded-lg border border-purple-200 px-2.5 py-2 text-xs normal-case"><option value="">All detectors</option>{Array.from(new Set(list.data?.items.map((item) => item.detector_name) ?? [])).map((value) => <option key={value}>{value}</option>)}</select></label><label className="text-[11px] font-bold uppercase text-purple-900/60">Severity<select value={severity} onChange={(e) => { setSeverity(e.target.value); setPage(1); }} className="mt-1 block w-full rounded-lg border border-purple-200 px-2.5 py-2 text-xs normal-case"><option value="">All severity</option>{(['info','low','medium','high','critical'] as Severity[]).map((value) => <option key={value}>{value}</option>)}</select></label><label className="text-[11px] font-bold uppercase text-purple-900/60">Status<select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="mt-1 block w-full rounded-lg border border-purple-200 px-2.5 py-2 text-xs normal-case"><option value="">All statuses</option>{(['NEW','REVIEWING','RESOLVED','DISMISSED'] as FindingStatus[]).map((value) => <option key={value}>{value}</option>)}</select></label><label className="text-[11px] font-bold uppercase text-purple-900/60">Sort order<select value={sortOrder} onChange={(e) => setSortOrder(e.target.value as typeof sortOrder)} className="mt-1 block w-full rounded-lg border border-purple-200 px-2.5 py-2 text-xs normal-case"><option value="desc">Newest first</option><option value="asc">Oldest first</option></select></label><label className="text-[11px] font-bold uppercase text-purple-900/60">Search current page<input value={localSearch} onChange={(e) => setLocalSearch(e.target.value)} placeholder="Title, detector or UUID" className="mt-1 block w-full rounded-lg border border-purple-200 px-2.5 py-2 text-xs font-normal normal-case"/></label></div>
+      <div className="overflow-hidden rounded-2xl border border-purple-200/80 bg-white shadow-sm"><div className="flex items-center justify-between border-b border-purple-100 px-5 py-4"><div><h2 className="text-sm font-extrabold text-[#1E1B4B]">Finding queue</h2><p className="mt-1 text-xs text-slate-500">{list.data?.total.toLocaleString() ?? 0} findings in this result</p></div><button onClick={list.reload} aria-label="Refresh findings" className="rounded-lg p-2 text-purple-800"><RefreshCw className="h-4 w-4"/></button></div><ErrorMessage error={list.error}/>{list.loading && !list.data ? <LoadingState label="Loading findings…"/> : <><div className="overflow-x-auto"><table className="min-w-full text-left text-xs"><thead className="bg-purple-50/70 text-[10px] uppercase tracking-wide text-purple-900/60"><tr>{['Finding', 'Detector / category', 'Severity', 'Status', 'Risk', 'Accounts', 'Transactions', 'Last detected'].map((x) => <th key={x} className="px-4 py-3">{x}</th>)}</tr></thead><tbody className="divide-y divide-purple-50">{filtered.map((item: Finding) => <tr key={item.id} className="hover:bg-purple-50/40"><td className="px-4 py-3"><button onClick={() => { setAssignmentId(item.assigned_to_id ?? ''); setReason(''); setSelectedId(item.id); }} className="max-w-64 truncate text-left font-bold text-[#6D28D9] underline decoration-purple-200">{item.title}</button><span className="mt-1 block font-mono text-[10px] text-slate-500">{item.id}</span></td><td className="px-4 py-3">{item.detector_name}<span className="mt-1 block text-slate-500">{item.category}</span></td><td className="px-4 py-3 capitalize">{item.severity}</td><td className="px-4 py-3">{item.status}</td><td className="px-4 py-3">{item.risk_level ?? 'Not scored'}<span className="mt-1 block font-mono text-slate-500">{item.risk_score ?? '—'}</span></td><td className="px-4 py-3">{item.account_count}</td><td className="px-4 py-3">{item.transaction_count}</td><td className="whitespace-nowrap px-4 py-3">{new Date(item.last_detected_at).toLocaleString()}</td></tr>)}</tbody></table></div>{!filtered.length && <div className="p-10 text-center"><AlertTriangle className="mx-auto h-8 w-8 text-purple-300"/><p className="mt-2 text-sm text-slate-500">No findings match these filters.</p></div>}<div className="flex items-center justify-between border-t border-purple-100 px-4 py-3 text-xs"><span>Page {list.data?.page ?? page} of {Math.max(1, list.data?.total_pages ?? 1)}</span><div className="flex gap-2"><button disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded-lg border border-purple-200 px-3 py-1.5 disabled:opacity-40">Previous</button><button disabled={page >= (list.data?.total_pages ?? 1)} onClick={() => setPage(page + 1)} className="rounded-lg border border-purple-200 px-3 py-1.5 disabled:opacity-40">Next</button></div></div></>}</div>
+      {selectedId && (detail.loading && !detail.data ? <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4"><LoadingState label="Loading evidence details…"/></div> : detail.data ? renderDetail(detail.data) : <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4"><section role="dialog" className="w-full max-w-xl rounded-2xl bg-white p-6"><ErrorMessage error={detail.error}/><button onClick={() => setSelectedId(null)} className="mt-3 rounded-lg border border-purple-200 px-3 py-2 text-xs">Close</button></section></div>)}
     </div>
   );
 };

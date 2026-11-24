@@ -1,154 +1,37 @@
 import React, { useState } from 'react';
-import {
-  FileText,
-  Download,
-  Calendar,
-  FileSpreadsheet,
-  FileJson,
-  File,
-} from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
+import { caseApi } from '../../services/api';
+import { ApiError } from '../../services/http';
+import { useDataset } from '../../datasets/DatasetContext';
+import { ErrorMessage, LoadingState, useResource } from '../../lib/use-resource';
 
-interface ReportsViewProps {
-  onNavigateHome: () => void;
-}
+export const ReportsView: React.FC<{ onNavigateHome: () => void }> = ({ onNavigateHome }) => {
+  const { dataset } = useDataset();
+  const datasetId = dataset?.id ?? '';
+  const cases = useResource((signal) => caseApi.list(datasetId, { page: 1, page_size: 100, sort_by: 'updated_at', sort_order: 'desc' }, signal), [datasetId]);
+  const [caseId, setCaseId] = useState('');
+  const [busy, setBusy] = useState<'pdf' | 'csv' | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
 
-type ReportFormat = 'CSV' | 'JSON' | 'PDF Summary';
-
-const templates = [
-  'Suspicious Activity Report (SAR) Summary',
-  'Transaction Ledger Audit Export',
-  'Mule Network Topology Snapshot',
-];
-
-export const ReportsView: React.FC<ReportsViewProps> = ({ onNavigateHome }) => {
-  const [selectedTemplate, setSelectedTemplate] = useState<string>(templates[0]);
-  const [format, setFormat] = useState<ReportFormat>('CSV');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-
-  const handleGenerate = () => {
-    const header = `${selectedTemplate}\nFormat: ${format}\nRange: ${startDate || 'N/A'} to ${endDate || 'N/A'}\n`;
-    const blob = new Blob([header], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${selectedTemplate.replace(/\s+/g, '_').toLowerCase()}.${format === 'PDF Summary' ? 'txt' : format.toLowerCase()}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  const download = async (kind: 'pdf' | 'csv') => {
+    if (!caseId) return;
+    setBusy(kind); setError(null); setSuccess(null);
+    try {
+      if (kind === 'pdf') await caseApi.downloadPdf(datasetId, caseId);
+      else await caseApi.downloadCsv(datasetId, caseId);
+      setSuccess(kind === 'pdf' ? 'Investigation PDF download started.' : 'Evidence CSV download started.');
+    } catch (cause) { setError(cause instanceof ApiError ? cause : new ApiError('The report could not be downloaded.')); }
+    finally { setBusy(null); }
   };
 
-  const formatIcon = (f: ReportFormat) => {
-    if (f === 'CSV') return <FileSpreadsheet className="h-4 w-4" />;
-    if (f === 'JSON') return <FileJson className="h-4 w-4" />;
-    return <File className="h-4 w-4" />;
-  };
-
-  return (
-    <div className="space-y-6 antialiased">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-        <div>
-          <h1 className="text-2xl font-black text-[#1E1B4B] tracking-tight">Reports & Export</h1>
-          <p className="text-sm text-purple-900/60 font-medium mt-1">
-            Regulatory and compliance export center
-          </p>
-        </div>
-        <button
-          onClick={onNavigateHome}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[#6D28D9] bg-purple-50 hover:bg-purple-100 border border-purple-200/80 transition shadow-sm self-start sm:self-auto"
-        >
-          &larr; Back to Overview
-        </button>
-      </div>
-
-      <div className="bg-white rounded-2xl border border-purple-200/80 shadow-sm p-6 space-y-4">
-        <h3 className="text-sm font-extrabold text-[#1E1B4B]">Report Templates</h3>
-        <div className="flex flex-wrap gap-2">
-          {templates.map((t) => (
-            <button
-              key={t}
-              onClick={() => setSelectedTemplate(t)}
-              className={`px-3 py-1.5 text-xs font-bold rounded-xl transition ${
-                selectedTemplate === t
-                  ? 'bg-[#7C3AED] text-white shadow-sm'
-                  : 'bg-purple-50/60 text-purple-900/70 hover:bg-purple-100 hover:text-[#1E1B4B]'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[#1E1B4B] uppercase tracking-wider">Start Date</label>
-            <div className="relative">
-              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-purple-900/40" />
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-purple-200/80 bg-purple-50/30 text-[#1E1B4B] focus:border-[#7C3AED] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30 focus:bg-white transition"
-              />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[#1E1B4B] uppercase tracking-wider">End Date</label>
-            <div className="relative">
-              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-purple-900/40" />
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-purple-200/80 bg-purple-50/30 text-[#1E1B4B] focus:border-[#7C3AED] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/30 focus:bg-white transition"
-              />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[#1E1B4B] uppercase tracking-wider">Format</label>
-            <div className="flex gap-2">
-              {(['CSV', 'JSON', 'PDF Summary'] as ReportFormat[]).map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFormat(f)}
-                  className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl transition ${
-                    format === f
-                      ? 'bg-[#7C3AED] text-white shadow-sm'
-                      : 'bg-purple-50/60 text-purple-900/70 hover:bg-purple-100 hover:text-[#1E1B4B]'
-                  }`}
-                >
-                  {formatIcon(f)}
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <button
-          onClick={handleGenerate}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] hover:from-[#5B21B6] hover:to-[#6D28D9] shadow-md transition"
-        >
-          <Download className="h-4 w-4" />
-          Generate Local Export Preview
-        </button>
-      </div>
-
-      <div className="bg-white rounded-2xl border border-purple-200/80 shadow-sm overflow-hidden relative">
-        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#5B21B6] via-[#7C3AED] to-[#9333EA]" />
-        <div className="p-6 text-center max-w-md mx-auto space-y-3">
-          <div className="h-16 w-16 rounded-2xl bg-[#F4F0FF] border border-purple-200 text-[#7C3AED] flex items-center justify-center mx-auto shadow-inner">
-            <FileText className="h-7 w-7" />
-          </div>
-          <h3 className="text-base font-extrabold text-[#1E1B4B]">
-            No Regulatory Reports Generated Yet
-          </h3>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            Generated export previews will appear in history here.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
+  return <div className="space-y-6 antialiased"><div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h1 className="text-2xl font-black text-[#1E1B4B]">Reports &amp; Export</h1><p className="mt-1 text-sm text-purple-900/60">Download persisted case evidence for {dataset?.name}</p></div><button onClick={onNavigateHome} className="self-start rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-bold text-[#6D28D9]">← Back to Overview</button></div>
+    <section className="rounded-2xl border border-purple-200/80 bg-white p-6 shadow-sm"><div className="flex items-start gap-3"><span className="rounded-xl bg-purple-50 p-2 text-[#7C3AED]"><FileText className="h-5 w-5"/></span><div><h2 className="text-sm font-extrabold text-[#1E1B4B]">Case report exports</h2><p className="mt-1 max-w-2xl text-xs text-slate-500">The backend provides investigation PDF and evidence CSV exports for a selected case. A general dashboard report and JSON export are not available.</p></div></div>
+      {cases.loading && !cases.data ? <div className="mt-5"><LoadingState label="Loading case list…"/></div> : <><ErrorMessage error={cases.error}/><label className="mt-5 block max-w-2xl text-xs font-bold text-purple-900">Investigation case<select aria-label="Report case" value={caseId} onChange={(e) => setCaseId(e.target.value)} className="mt-1 block w-full rounded-xl border border-purple-200 bg-purple-50/30 px-3 py-2.5 text-sm font-normal"><option value="">Select a case…</option>{(cases.data?.items ?? []).map((item) => <option key={item.id} value={item.id}>{item.title} · {item.status} · {item.id}</option>)}</select></label></>}
+      <div className="mt-5 flex flex-wrap gap-3"><button disabled={!caseId || busy !== null} onClick={() => void download('pdf')} className="inline-flex items-center gap-2 rounded-xl bg-[#7C3AED] px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"><Download className="h-4 w-4"/>{busy === 'pdf' ? 'Preparing PDF…' : 'Download investigation PDF'}</button><button disabled={!caseId || busy !== null} onClick={() => void download('csv')} className="inline-flex items-center gap-2 rounded-xl border border-purple-200 px-4 py-2.5 text-xs font-bold text-purple-800 disabled:cursor-not-allowed disabled:opacity-50"><FileSpreadsheet className="h-4 w-4"/>{busy === 'csv' ? 'Preparing CSV…' : 'Download evidence CSV'}</button><button onClick={cases.reload} aria-label="Refresh cases" className="rounded-xl border border-purple-200 px-3 text-purple-800"><RefreshCw className="h-4 w-4"/></button></div>
+      {!cases.loading && !cases.data?.items.length && <p className="mt-4 rounded-xl bg-purple-50 p-4 text-sm text-slate-600">No cases are available for export in this dataset.</p>}
+      <div className="mt-4"><ErrorMessage error={error}/>{success && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs text-emerald-800">{success}</p>}</div>
+    </section>
+    <div className="rounded-xl border border-purple-100 bg-purple-50/50 p-4 text-xs text-purple-900/70">Report contents are generated by the backend from stored case records and evidence. This interface does not generate placeholder files.</div>
+  </div>;
 };

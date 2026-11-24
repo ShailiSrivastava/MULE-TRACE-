@@ -1,58 +1,33 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
-import { OverviewDashboard } from './components/dashboard/OverviewDashboard';
-import { TransactionsView } from './components/transactions/TransactionsView';
-import { NetworkGraphView } from './components/graph/NetworkGraphView';
-import { AlertsView } from './components/alerts/AlertsView';
-import { CasesView } from './components/cases/CasesView';
-import { RiskAnalysisView } from './components/risk/RiskAnalysisView';
-import { ReportsView } from './components/reports/ReportsView';
 import { LoginView } from './components/auth/LoginView';
 import { NavTabId } from './types/navigation';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { DatasetProvider, useDataset } from './datasets/DatasetContext';
+import { DatasetCreateDialog, DatasetWorkspace } from './components/datasets/DatasetWorkspace';
+import { AppErrorBoundary } from './components/ui/AppErrorBoundary';
+import { LoadingState } from './lib/use-resource';
 
-export interface AppProps {
-  initialAuthenticated?: boolean;
+const OverviewDashboard = lazy(() => import('./components/dashboard/OverviewDashboard').then((module) => ({ default: module.OverviewDashboard })));
+const TransactionsView = lazy(() => import('./components/transactions/TransactionsView').then((module) => ({ default: module.TransactionsView })));
+const NetworkGraphView = lazy(() => import('./components/graph/NetworkGraphView').then((module) => ({ default: module.NetworkGraphView })));
+const AlertsView = lazy(() => import('./components/alerts/AlertsView').then((module) => ({ default: module.AlertsView })));
+const CasesView = lazy(() => import('./components/cases/CasesView').then((module) => ({ default: module.CasesView })));
+const RiskAnalysisView = lazy(() => import('./components/risk/RiskAnalysisView').then((module) => ({ default: module.RiskAnalysisView })));
+const ReportsView = lazy(() => import('./components/reports/ReportsView').then((module) => ({ default: module.ReportsView })));
+
+function AuthenticatedApplication() {
+  const { user, login, logout, isAuthenticating, sessionNotice } = useAuth();
+  if (!user) return <LoginView onAuthenticated={({ email, password }) => login(email, password)} isAuthenticating={isAuthenticating} sessionNotice={sessionNotice} />;
+  return <DatasetProvider><Workspace onSignOut={logout} /></DatasetProvider>;
 }
 
-export default function App({ initialAuthenticated = false }: AppProps = {}) {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(initialAuthenticated);
+function Workspace({ onSignOut }: { onSignOut: () => void }) {
+  const { dataset, isLoading } = useDataset();
   const [activeTab, setActiveTab] = useState<NavTabId>('overview');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
-  const [apiStatus, setApiStatus] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-
-  const handleAuthenticated = () => {
-    setIsAuthenticated(true);
-  };
-
-  const handleSignOut = () => {
-    setIsAuthenticated(false);
-    setActiveTab('overview');
-  };
-
-  const handleCheckHealth = async () => {
-    setIsLoading(true);
-    setApiStatus(null);
-    const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
-    try {
-      const res = await fetch(`${baseUrl}/health`);
-      if (res.ok) {
-        const data = await res.json();
-        setApiStatus(`Connected: ${JSON.stringify(data)}`);
-      } else {
-        setApiStatus(`Error: HTTP ${res.status}`);
-      }
-    } catch {
-      setApiStatus(`Unable to connect (FastAPI not detected on ${baseUrl})`);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  if (!isAuthenticated) {
-    return <LoginView onAuthenticated={handleAuthenticated} />;
-  }
+  const [isCreateDatasetOpen, setCreateDatasetOpen] = useState(false);
 
   return (
     <div className="min-h-screen bg-[#F4F0FF] text-[#1E1B4B] flex flex-col antialiased">
@@ -62,7 +37,7 @@ export default function App({ initialAuthenticated = false }: AppProps = {}) {
         onTabChange={setActiveTab}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
-        onSignOut={handleSignOut}
+        onSignOut={onSignOut}
       />
 
       {/* Main Content Area */}
@@ -71,47 +46,32 @@ export default function App({ initialAuthenticated = false }: AppProps = {}) {
         <Header
           activeTab={activeTab}
           onOpenSidebar={() => setIsSidebarOpen(true)}
-          onSignOut={handleSignOut}
+          onSignOut={onSignOut}
+          onCreateDataset={() => setCreateDatasetOpen(true)}
         />
 
         {/* Dynamic Page Views */}
         <main className="flex-1 p-4 md:p-8 max-w-7xl w-full mx-auto">
-          {activeTab === 'overview' ? (
-            <OverviewDashboard
-              apiStatus={apiStatus}
-              isLoading={isLoading}
-              onCheckHealth={handleCheckHealth}
-              onNavigateToTab={(tab) => setActiveTab(tab)}
-            />
-          ) : activeTab === 'transactions' ? (
-            <TransactionsView
-              onNavigateHome={() => setActiveTab('overview')}
-            />
-          ) : activeTab === 'graph' ? (
-            <NetworkGraphView
-              onNavigateHome={() => setActiveTab('overview')}
-            />
-          ) : activeTab === 'alerts' ? (
-            <AlertsView
-              onNavigateHome={() => setActiveTab('overview')}
-            />
-          ) : activeTab === 'cases' ? (
-            <CasesView
-              onNavigateHome={() => setActiveTab('overview')}
-            />
-          ) : activeTab === 'risk' ? (
-            <RiskAnalysisView
-              onNavigateHome={() => setActiveTab('overview')}
-            />
-          ) : activeTab === 'reports' ? (
-            <ReportsView
-              onNavigateHome={() => setActiveTab('overview')}
-            />
-          ) : (
-            null
-          )}
+          {isLoading && !dataset ? <div className="rounded-2xl bg-white p-8 text-center text-sm text-purple-900/60">Loading your datasets…</div> : dataset ? (
+            <div key={dataset.id}>
+              <Suspense fallback={<LoadingState label="Loading workspace screen…" />}>
+              {activeTab === 'overview' ? <OverviewDashboard onNavigateToTab={(tab) => setActiveTab(tab)} />
+                : activeTab === 'transactions' ? <TransactionsView onNavigateHome={() => setActiveTab('overview')} />
+                  : activeTab === 'graph' ? <NetworkGraphView onNavigateHome={() => setActiveTab('overview')} />
+                    : activeTab === 'alerts' ? <AlertsView onNavigateHome={() => setActiveTab('overview')} />
+                      : activeTab === 'cases' ? <CasesView onNavigateHome={() => setActiveTab('overview')} />
+                        : activeTab === 'risk' ? <RiskAnalysisView onNavigateHome={() => setActiveTab('overview')} />
+                          : activeTab === 'reports' ? <ReportsView onNavigateHome={() => setActiveTab('overview')} /> : null}
+              </Suspense>
+            </div>
+          ) : <DatasetWorkspace />}
         </main>
       </div>
+      <DatasetCreateDialog open={isCreateDatasetOpen} onClose={() => setCreateDatasetOpen(false)} />
     </div>
   );
+}
+
+export default function App() {
+  return <AppErrorBoundary><AuthProvider><AuthenticatedApplication /></AuthProvider></AppErrorBoundary>;
 }

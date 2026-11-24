@@ -10,7 +10,6 @@ import {
   EyeOff,
   ShieldCheck,
   ArrowRight,
-  Sparkles,
   CheckCircle2,
 } from 'lucide-react';
 
@@ -23,18 +22,19 @@ export const loginSchema = z.object({
     .string()
     .min(1, 'Password is required')
     .min(8, 'Password must be at least 8 characters'),
-  rememberSession: z.boolean().optional(),
 });
 
 export type LoginFormValues = z.infer<typeof loginSchema>;
 
 interface LoginViewProps {
-  onAuthenticated: (analyst?: { email: string; name?: string }) => void;
+  onAuthenticated: (credentials: LoginFormValues) => Promise<void>;
+  isAuthenticating?: boolean;
+  sessionNotice?: string | null;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onAuthenticated }) => {
+export const LoginView: React.FC<LoginViewProps> = ({ onAuthenticated, isAuthenticating = false, sessionNotice = null }) => {
   const [showPassword, setShowPassword] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const {
     register,
@@ -45,28 +45,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ onAuthenticated }) => {
     defaultValues: {
       email: '',
       password: '',
-      rememberSession: false,
     },
     mode: 'onBlur',
   });
 
-  const onSubmit = (data: LoginFormValues) => {
-    setIsSubmitting(true);
-    // Ready for FastAPI JWT authentication endpoint integration
-    setTimeout(() => {
-      onAuthenticated({
-        email: data.email,
-        name: data.email.split('@')[0],
-      });
-      setIsSubmitting(false);
-    }, 200);
-  };
-
-  const handleDemoLogin = () => {
-    onAuthenticated({
-      email: 'investigator@muletrace.internal',
-      name: 'Investigator',
-    });
+  const onSubmit = async (data: LoginFormValues) => {
+    setSubmitError(null);
+    try {
+      await onAuthenticated(data);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Sign in failed. Please try again.');
+    }
   };
 
   return (
@@ -225,44 +214,28 @@ export const LoginView: React.FC<LoginViewProps> = ({ onAuthenticated }) => {
                 )}
               </div>
 
-              {/* Remember Session & Forgot Link */}
-              <div className="flex items-center justify-between text-xs pt-0.5">
-                <label className="flex items-center gap-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    {...register('rememberSession')}
-                    className="rounded border-purple-300 text-[#7C3AED] focus:ring-[#7C3AED]/30 h-4 w-4 accent-[#7C3AED]"
-                  />
-                  <span className="text-purple-900/80 font-medium">Remember session</span>
-                </label>
-                <span className="text-xs text-[#7C3AED] hover:underline cursor-pointer font-semibold">
-                  Forgot credentials?
-                </span>
+              <div className="flex items-center gap-2 text-xs pt-0.5 text-purple-900/70" role="note">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#7C3AED]" />
+                <span>Access token stays in memory and ends when this tab is reloaded.</span>
               </div>
+
+              {submitError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">{submitError}</div>}
+              {sessionNotice && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">{sessionNotice}</div>}
 
               {/* Standard Sign In Button */}
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isAuthenticating}
                 className="w-full mt-2 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] hover:from-[#5B21B6] hover:to-[#6D28D9] shadow-lg shadow-purple-600/30 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2"
               >
-                <span>{isSubmitting ? 'Authenticating...' : 'Sign In'}</span>
+                <span>{isAuthenticating ? 'Authenticating...' : 'Sign In'}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </form>
 
-            {/* Quick Demo Preview Button */}
             <div className="pt-2 border-t border-purple-100">
-              <button
-                type="button"
-                onClick={handleDemoLogin}
-                className="w-full py-2.5 px-4 rounded-xl border border-purple-200/90 text-[#6D28D9] bg-[#FAF8FF] hover:bg-purple-100/70 font-bold text-xs flex items-center justify-center gap-2 transition hover:shadow-sm"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-[#7C3AED]" />
-                <span>Preview Investigator Workspace (Demo Session)</span>
-              </button>
               <p className="text-[10px] text-center text-purple-900/50 mt-2 font-medium">
-                FastAPI JWT authentication ready &bull; Zero external credentials required
+                Sign in with your MuleTrace account. New users need an approved account.
               </p>
             </div>
           </div>

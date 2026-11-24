@@ -1,102 +1,58 @@
-import React from 'react';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-} from 'recharts';
-import {
-  ShieldAlert,
-  Activity,
-  TrendingUp,
-  BrainCircuit,
-} from 'lucide-react';
+import React, { useState } from 'react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Activity, BrainCircuit, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react';
+import { accountApi, analyticsApi, findingApi } from '../../services/api';
+import type { Account, Finding, MLModelMetadata, UUID } from '../../services/types';
+import { useDataset } from '../../datasets/DatasetContext';
+import { ApiError } from '../../services/http';
+import { ErrorMessage, LoadingState, useResource } from '../../lib/use-resource';
 
-interface RiskAnalysisViewProps {
-  onNavigateHome: () => void;
-}
+export const RiskAnalysisView: React.FC<{ onNavigateHome: () => void }> = ({ onNavigateHome }) => {
+  const { dataset } = useDataset();
+  const datasetId = dataset?.id ?? '';
+  const distribution = useResource((signal) => analyticsApi.riskDistribution(datasetId, signal), [datasetId]);
+  const summary = useResource((signal) => findingApi.summary(datasetId, signal), [datasetId]);
+  const models = useResource((signal) => analyticsApi.models(datasetId, 1, 100, signal), [datasetId]);
+  const anomalies = useResource((signal) => analyticsApi.anomalies(datasetId, 1, 25, signal), [datasetId]);
+  const [accountSearch, setAccountSearch] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [accountId, setAccountId] = useState<UUID | null>(null);
+  const [accountError, setAccountError] = useState<ApiError | null>(null);
+  const [accountSummary, setAccountSummary] = useState<Record<string, unknown> | null>(null);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const accounts = useResource((signal) => searchTerm ? accountApi.list(datasetId, { page: 1, page_size: 20, external_id: searchTerm }, signal) : Promise.resolve(null), [datasetId, searchTerm]);
 
-const scoreDistribution = [
-  { range: '0-20', count: 0 },
-  { range: '21-40', count: 0 },
-  { range: '41-60', count: 0 },
-  { range: '61-80', count: 0 },
-  { range: '81-100', count: 0 },
-];
+  const inspectAccount = async (account: Account) => {
+    setAccountId(account.id); setAccountBusy(true); setAccountError(null); setAccountSummary(null);
+    try {
+      const [analytics, risk] = await Promise.allSettled([analyticsApi.account(datasetId, account.id), findingApi.accountRisk(datasetId, account.id)]);
+      setAccountSummary({ account: { id: account.id, external_id: account.external_id }, analytics: analytics.status === 'fulfilled' ? analytics.value : null, risk: risk.status === 'fulfilled' ? risk.value : null });
+      if (analytics.status === 'rejected' && risk.status === 'rejected') setAccountError(analytics.reason instanceof ApiError ? analytics.reason : new ApiError('Account risk could not be loaded.'));
+    } finally { setAccountBusy(false); }
+  };
 
-export const RiskAnalysisView: React.FC<RiskAnalysisViewProps> = ({ onNavigateHome }) => {
+  const severityRows = Object.entries(summary.data?.findings_by_severity ?? {}).map(([severity, count]) => ({ severity, count }));
+  const riskRows = distribution.data?.accounts_by_risk_level ?? [];
+  const mlFindings = anomalies.data?.items ?? [];
+
   return (
-    <div className="space-y-6 antialiased">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-        <div>
-          <h1 className="text-2xl font-black text-[#1E1B4B] tracking-tight">Risk Analysis</h1>
-          <p className="text-sm text-purple-900/60 font-medium mt-1">
-            Behavioral analytics and portfolio risk scoring
-          </p>
-        </div>
-        <button
-          onClick={onNavigateHome}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[#6D28D9] bg-purple-50 hover:bg-purple-100 border border-purple-200/80 transition shadow-sm self-start sm:self-auto"
-        >
-          &larr; Back to Overview
-        </button>
-      </div>
+    <div className="space-y-6 antialiased"><div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h1 className="text-2xl font-black text-[#1E1B4B]">Risk Analysis</h1><p className="mt-1 text-sm text-purple-900/60">Latest persisted scoring and anomaly metadata for {dataset?.name}</p></div><button onClick={onNavigateHome} className="self-start rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-bold text-[#6D28D9]">← Back to Overview</button></div>
+      <ErrorMessage error={distribution.error ?? summary.error ?? models.error ?? anomalies.error}/>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{[
+        { label: 'Total findings', value: summary.data?.total_findings, icon: ShieldAlert },
+        { label: 'Affected accounts', value: summary.data?.affected_account_count, icon: Activity },
+        { label: 'Assessed accounts', value: riskRows.reduce((total, row) => total + row.account_count, 0), icon: TrendingUp },
+        { label: 'Unscored accounts', value: distribution.data?.unscored_account_count, icon: BrainCircuit },
+      ].map((card) => { const Icon = card.icon; return <div key={card.label} className="relative overflow-hidden rounded-2xl border border-purple-200 bg-white p-4 shadow-sm"><div className="absolute left-0 right-0 top-0 h-1 bg-[#7C3AED]"/><div className="flex items-center justify-between"><span className="text-[10px] font-bold uppercase tracking-wide text-purple-700">{card.label}</span><Icon className="h-4 w-4 text-[#7C3AED]"/></div><p className="mt-2 text-2xl font-black text-[#1E1B4B]">{card.value === undefined ? '—' : card.value.toLocaleString()}</p></div>; })}</div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          { label: 'Average Portfolio Risk Score', value: '—', icon: TrendingUp },
-          { label: 'High-Velocity Accounts', value: '0', icon: Activity },
-          { label: 'Structuring Flags', value: '0', icon: ShieldAlert },
-          { label: 'Model Confidence', value: '—', icon: BrainCircuit },
-        ].map((card) => {
-          const Icon = card.icon;
-          return (
-            <div key={card.label} className="bg-white rounded-2xl p-4 border border-purple-200 shadow-sm relative overflow-hidden">
-              <div className="absolute top-0 left-0 right-0 h-1 bg-[#7C3AED]" />
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-purple-700 uppercase tracking-wider">{card.label}</span>
-                <div className="h-8 w-8 rounded-xl bg-purple-50 text-[#7C3AED] flex items-center justify-center">
-                  <Icon className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-2 text-2xl font-black text-[#1E1B4B]">{card.value}</div>
-            </div>
-          );
-        })}
-      </div>
+      <div className="grid gap-5 xl:grid-cols-2"><section className="rounded-2xl border border-purple-200/80 bg-white p-5 shadow-sm"><div className="flex items-center justify-between"><div><h2 className="text-sm font-extrabold text-[#1E1B4B]">Accounts by risk level</h2><p className="mt-1 text-xs text-slate-500">Latest persisted assessment per account.</p></div><button onClick={distribution.reload} aria-label="Refresh risk distribution" className="rounded-lg p-2 text-purple-800"><RefreshCw className="h-4 w-4"/></button></div>{distribution.loading && !distribution.data ? <LoadingState/> : riskRows.length ? <div className="mt-4 h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={riskRows}><CartesianGrid strokeDasharray="3 3"/><XAxis dataKey="risk_level"/><YAxis allowDecimals={false}/><Tooltip formatter={(value, _name, item) => [`${value} accounts${item.payload.average_score ? ` · average score ${item.payload.average_score}` : ''}`, 'Risk level']}/><Bar dataKey="account_count" fill="#7C3AED" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer></div> : <p className="mt-8 rounded-xl bg-purple-50 p-5 text-center text-sm text-slate-500">No stored account assessments. Run dataset analysis to produce risk scores.</p>}<p className="mt-3 text-[11px] text-slate-500">Risk scores are not probabilities. Assessment timestamp: {distribution.data?.latest_account_assessment_at ? new Date(distribution.data.latest_account_assessment_at).toLocaleString() : 'none'}</p></section>
+        <section className="rounded-2xl border border-purple-200/80 bg-white p-5 shadow-sm"><div className="flex items-center justify-between"><div><h2 className="text-sm font-extrabold text-[#1E1B4B]">Finding contribution</h2><p className="mt-1 text-xs text-slate-500">Severity and lifecycle summaries from persisted findings.</p></div><ShieldAlert className="h-5 w-5 text-[#7C3AED]"/></div>{severityRows.length ? <div className="mt-4 space-y-3">{severityRows.map((item) => <div key={item.severity}><div className="flex justify-between text-xs"><span className="capitalize">{item.severity}</span><strong>{item.count}</strong></div><div className="mt-1 h-2 rounded-full bg-purple-50"><div className="h-2 rounded-full bg-[#7C3AED]" style={{ width: `${summary.data?.total_findings ? Math.max(1, (item.count / summary.data.total_findings) * 100) : 0}%` }}/></div></div>)}</div> : <p className="mt-8 rounded-xl bg-purple-50 p-5 text-center text-sm text-slate-500">No findings have been persisted for this dataset.</p>}<div className="mt-5 border-t border-purple-100 pt-4"><h3 className="text-[10px] font-bold uppercase tracking-wide text-purple-900/60">Categories</h3><div className="mt-2 flex flex-wrap gap-2">{Object.entries(summary.data?.findings_by_category ?? {}).map(([category, count]) => <span key={category} className="rounded-full bg-purple-50 px-3 py-1 text-xs">{category}: {count}</span>)}</div></div></section></div>
 
-      <div className="bg-white rounded-2xl border border-purple-200/80 shadow-sm p-6">
-        <h3 className="text-sm font-extrabold text-[#1E1B4B] mb-4">Risk Score Distribution</h3>
-        <div className="h-64">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={scoreDistribution}>
-              <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="range" />
-              <YAxis allowDecimals={false} />
-              <Tooltip />
-              <Bar dataKey="count" fill="#7C3AED" />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
+      <section className="rounded-2xl border border-purple-200/80 bg-white p-5 shadow-sm"><div className="flex items-start justify-between"><div><h2 className="text-sm font-extrabold text-[#1E1B4B]">Inspect an account</h2><p className="mt-1 text-xs text-slate-500">Lookup an account and retrieve its stored network analytics and latest risk assessment.</p></div></div><div className="mt-3 flex max-w-2xl gap-2"><input value={accountSearch} onChange={(e) => setAccountSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') setSearchTerm(accountSearch.trim()); }} placeholder="Account external ID" className="min-w-0 flex-1 rounded-xl border border-purple-200 px-3 py-2 text-xs"/><button onClick={() => setSearchTerm(accountSearch.trim())} className="inline-flex items-center gap-2 rounded-xl bg-[#7C3AED] px-4 text-xs font-bold text-white"><Search className="h-4 w-4"/>Search</button></div>{accounts.error && <div className="mt-3"><ErrorMessage error={accounts.error}/></div>}{accounts.data && <div className="mt-3 divide-y divide-purple-50 rounded-xl border border-purple-100">{accounts.data.items.map((item: Account) => <button key={item.id} onClick={() => void inspectAccount(item)} className="flex w-full justify-between px-3 py-2 text-left text-xs hover:bg-purple-50"><span><strong>{item.external_id}</strong><span className="ml-2 font-mono text-slate-500">{item.id}</span></span><span className="text-purple-800">Inspect →</span></button>)}</div>}{accountId && <div className="mt-4 rounded-xl bg-purple-50/60 p-4">{accountBusy ? <LoadingState label="Loading account risk…"/> : accountSummary ? <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs text-[#1E1B4B]">{JSON.stringify(accountSummary, null, 2)}</pre> : <ErrorMessage error={accountError}/>}</div>}</section>
 
-      <div className="bg-white rounded-2xl border border-purple-200/80 shadow-sm overflow-hidden relative">
-        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#5B21B6] via-[#7C3AED] to-[#9333EA]" />
-        <div className="p-6 text-center max-w-md mx-auto space-y-3">
-          <div className="h-16 w-16 rounded-2xl bg-[#F4F0FF] border border-purple-200 text-[#7C3AED] flex items-center justify-center mx-auto shadow-inner">
-            <ShieldAlert className="h-7 w-7" />
-          </div>
-          <h3 className="text-base font-extrabold text-[#1E1B4B]">
-            No Risk Scores Computed Yet — Connect backend scoring engine or ingest transactions to analyze account risk
-          </h3>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            Risk scores will populate once transaction data is ingested and the scoring engine runs.
-          </p>
-        </div>
-      </div>
+      <div className="grid gap-5 xl:grid-cols-2"><section className="rounded-2xl border border-purple-200/80 bg-white p-5 shadow-sm"><h2 className="text-sm font-extrabold text-[#1E1B4B]">Registered ML model metadata</h2><p className="mt-1 text-xs text-slate-500">Metadata does not imply a calibrated probability or guarantee a model artifact is available.</p>{models.loading && !models.data ? <div className="mt-4"><LoadingState/></div> : <><ErrorMessage error={models.error}/><div className="mt-3 space-y-2">{(models.data?.items ?? []).map((model: MLModelMetadata) => <div key={model.id} className="rounded-xl border border-purple-100 p-3 text-xs"><div className="flex justify-between gap-2"><strong>{model.model_name} · {model.entity_type}</strong><span>{model.status}</span></div><p className="mt-1 text-slate-500">Version {model.model_version} · schema {model.feature_schema_version} · {model.training_sample_count} samples · {new Date(model.training_timestamp).toLocaleString()}</p><p className="mt-1 break-all font-mono text-[10px] text-slate-500">Features: {model.feature_names.join(', ')}</p></div>)}</div>{!models.data?.items.length && <p className="mt-4 text-sm text-slate-500">No model metadata is registered for this dataset.</p>}</>}</section>
+        <section className="rounded-2xl border border-purple-200/80 bg-white p-5 shadow-sm"><h2 className="text-sm font-extrabold text-[#1E1B4B]">Available ML anomaly findings</h2>{anomalies.loading && !anomalies.data ? <div className="mt-4"><LoadingState/></div> : <><ErrorMessage error={anomalies.error}/><div className="mt-3 divide-y divide-purple-50">{(mlFindings as Finding[]).map((item) => <div key={item.id} className="py-3"><p className="text-xs font-bold text-[#1E1B4B]">{item.title}</p><p className="mt-1 text-[11px] text-slate-500">{item.detector_name} · {item.severity} · {item.status} · {item.risk_score ?? 'No risk score'}</p><p className="mt-1 text-xs text-slate-600">{item.explanation}</p></div>)}</div>{!mlFindings.length && <p className="mt-4 text-sm text-slate-500">No ML anomaly findings are available. ML must be enabled in an analysis job.</p>}</>}</section></div>
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">The backend does not currently expose a ranked top-accounts endpoint or risk history. This screen shows only available stored distributions and account lookups.</div>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   LayoutDashboard,
   ArrowLeftRight,
@@ -31,7 +31,7 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'overview', label: 'Overview Dashboard', icon: LayoutDashboard },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'graph', label: 'Network Graph', icon: Network },
-  { id: 'alerts', label: 'Suspicious Alerts', icon: AlertTriangle, badge: 'Live' },
+  { id: 'alerts', label: 'Findings & Alerts', icon: AlertTriangle },
   { id: 'cases', label: 'Investigation Cases', icon: FolderSearch },
   { id: 'risk', label: 'Risk Analysis', icon: ShieldAlert },
   { id: 'reports', label: 'Reports & Export', icon: FileSpreadsheet },
@@ -44,6 +44,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClose,
   onSignOut,
 }) => {
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   return (
     <>
       {/* Mobile Backdrop */}
@@ -57,6 +64,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Sidebar Container: Rich Royal Plum-to-Indigo Vertical Gradient */}
       <aside
+        aria-label="Primary navigation"
         className={`fixed top-0 bottom-0 left-0 z-50 w-72 bg-gradient-to-b from-[#1E1035] via-[#28144B] to-[#1A0D30] border-r border-purple-900/40 text-white flex flex-col transition-transform duration-200 ease-in-out shadow-2xl lg:translate-x-0 ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -97,6 +105,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <button
                 key={item.id}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => {
                   onTabChange(item.id);
                   onClose();
@@ -138,7 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 AML Detection Engine
               </div>
               <div className="text-[10px] text-purple-300/70 truncate">
-                Workspace Active
+                Authenticated workspace
               </div>
             </div>
           </div>

@@ -48,6 +48,7 @@ frontend/dist-ssr/
 frontend/.cache/
 frontend/.vite/
 frontend/coverage/
+frontend/vite.config.js
 
 # -----------------------------------------------------------------------------
 # Backend (Python / FastAPI / SQLAlchemy / Pytest)

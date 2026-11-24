@@ -1,131 +1,104 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CasesView } from './CasesView';
+import { installEmptyApi, testDataset } from '../../test/dataset-view-fixture';
 
-describe('CasesView Component', () => {
-  it('renders header, dossier manager badge, and integration indicator', () => {
-    const handleNavigate = vi.fn();
-    render(<CasesView onNavigateHome={handleNavigate} />);
+vi.mock('../../datasets/DatasetContext', () => ({ useDataset: () => ({ dataset: testDataset }) }));
+vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'investigator-id', role: 'INVESTIGATOR' } }) }));
 
+describe('CasesView API integration', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('loads persisted cases from the selected dataset', async () => {
+    const { calls } = installEmptyApi();
+    render(<CasesView onNavigateHome={vi.fn()} />);
     expect(screen.getByRole('heading', { level: 1, name: 'Investigation Cases' })).toBeInTheDocument();
-    expect(screen.getByText('Dossier Manager')).toBeInTheDocument();
-    expect(
-      screen.getByText(/Ready for FastAPI \/api\/v1\/cases persistence models/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('No cases are available for this dataset and filter.')).toBeInTheDocument();
+    expect(calls.some(({ url }) => url.includes(`/datasets/${testDataset.id}/cases?`))).toBe(true);
   });
 
-  it('renders status tabs and clean empty state by default', () => {
+  it('opens the create form and requires a case title', async () => {
+    installEmptyApi();
     render(<CasesView onNavigateHome={vi.fn()} />);
-
-    expect(screen.getByRole('button', { name: 'All Cases' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'In Review' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Escalated / SAR Filed' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Closed' })).toBeInTheDocument();
-
-    expect(
-      screen.getByText('No Investigation Dossiers Created Yet'),
-    ).toBeInTheDocument();
+    await screen.findByText('No cases are available for this dataset and filter.');
+    fireEvent.click(screen.getByRole('button', { name: 'New case' }));
+    expect(screen.getByRole('heading', { name: 'Create investigation case' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Case title')).toBeRequired();
+    expect(screen.getByRole('button', { name: 'Create case' })).toBeDisabled();
   });
 
-  it('opens and closes the New Investigation Case modal', () => {
+  it('supports Escape dismissal and returns focus to the opening control', async () => {
+    installEmptyApi();
     render(<CasesView onNavigateHome={vi.fn()} />);
-
-    const openBtn = screen.getByRole('button', { name: /New Investigation Case/i });
-    fireEvent.click(openBtn);
-
-    expect(screen.getByRole('heading', { level: 3, name: 'Create Investigation Case' })).toBeInTheDocument();
-
-    const cancelBtn = screen.getByRole('button', { name: /Cancel/i });
-    fireEvent.click(cancelBtn);
-
-    expect(screen.queryByRole('heading', { level: 3, name: 'Create Investigation Case' })).not.toBeInTheDocument();
+    await screen.findByText('No cases are available for this dataset and filter.');
+    const opener = screen.getByRole('button', { name: 'New case' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByRole('dialog', { name: 'Create investigation case' });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create investigation case' })).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
   });
 
-  it('displays validation errors when submitting invalid case inputs', async () => {
+  it('sends the supported category case filter to the backend', async () => {
+    const { calls } = installEmptyApi();
     render(<CasesView onNavigateHome={vi.fn()} />);
+    await screen.findByText('No cases are available for this dataset and filter.');
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'fraud-review' } });
+    await waitFor(() => expect(calls.some(({ url }) => url.includes(`/datasets/${testDataset.id}/cases?`) && url.includes('category=fraud-review'))).toBe(true));
+  });
 
-    const openBtn = screen.getByRole('button', { name: /New Investigation Case/i });
-    fireEvent.click(openBtn);
-
-    const submitBtn = screen.getByRole('button', { name: /Save Dossier/i });
-    fireEvent.click(submitBtn);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Case title is required/i)).toBeInTheDocument();
-      expect(screen.getByText(/Primary account ID is required/i)).toBeInTheDocument();
+  it('persists a new case through the dataset-scoped case API', async () => {
+    const caseId = 'c292e783-504a-4ef5-a47e-2ca45027c9e4';
+    let createdCase: Record<string, unknown> | null = null;
+    const { calls } = installEmptyApi((pathname, init) => {
+      if (pathname.endsWith('/cases') && init.method === 'POST') {
+        createdCase = {
+          id: caseId, dataset_id: testDataset.id, title: 'Layering review', description: null,
+          category: 'general', priority: 'high', status: 'open', created_by_id: 'investigator-id',
+          created_by: null, assigned_to_id: null, assigned_to: null,
+          opened_at: '2026-01-01T00:00:00Z', closed_at: null,
+          created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', archived_at: null,
+          account_count: 0, finding_count: 0, note_count: 0,
+        };
+        return createdCase;
+      }
+      if (pathname.endsWith('/cases')) return { items: createdCase ? [createdCase] : [], page: 1, page_size: 25, total: createdCase ? 1 : 0, total_pages: createdCase ? 1 : 0 };
+      if (pathname.endsWith(`/cases/${caseId}/assignments`)) return { case_id: caseId, current_assignee: null, history: { items: [], page: 1, page_size: 100, total: 0, total_pages: 0 } };
+      if (pathname.endsWith(`/cases/${caseId}`)) return createdCase;
+      if (pathname.includes(`/cases/${caseId}/`)) return { items: [], page: 1, page_size: 100, total: 0, total_pages: 0 };
+      return undefined;
     });
-
-    const titleInput = screen.getByLabelText(/Case Title/i);
-    const accountInput = screen.getByLabelText(/Primary Account ID/i);
-
-    fireEvent.change(titleInput, { target: { value: 'ab' } });
-    fireEvent.change(accountInput, { target: { value: 'cd' } });
-    fireEvent.click(submitBtn);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Case title must be at least 3 characters/i)).toBeInTheDocument();
-      expect(screen.getByText(/Primary account ID must be at least 3 characters/i)).toBeInTheDocument();
-    });
-  });
-
-  it('creates and renders a new case dossier card upon valid form submission', async () => {
     render(<CasesView onNavigateHome={vi.fn()} />);
+    await screen.findByText('No cases are available for this dataset and filter.');
+    fireEvent.click(screen.getByRole('button', { name: 'New case' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Case title'), { target: { value: 'Layering review' } });
+    fireEvent.change(dialog.getByLabelText('Priority'), { target: { value: 'high' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Create case' }));
 
-    const openBtn = screen.getByRole('button', { name: /New Investigation Case/i });
-    fireEvent.click(openBtn);
-
-    const titleInput = screen.getByLabelText(/Case Title/i);
-    const accountInput = screen.getByLabelText(/Primary Account ID/i);
-    const prioritySelect = screen.getByLabelText(/Priority/i);
-    const notesInput = screen.getByLabelText(/Analyst Notes/i);
-    const submitBtn = screen.getByRole('button', { name: /Save Dossier/i });
-
-    fireEvent.change(titleInput, { target: { value: 'Rapid Funnel Structuring Ring' } });
-    fireEvent.change(accountInput, { target: { value: 'ACC-8832-MULE' } });
-    fireEvent.change(prioritySelect, { target: { value: 'Critical' } });
-    fireEvent.change(notesInput, { target: { value: 'High velocity layered hops detected across accounts' } });
-
-    fireEvent.click(submitBtn);
-
-    await waitFor(() => {
-      expect(screen.queryByRole('heading', { level: 3, name: 'Create Investigation Case' })).not.toBeInTheDocument();
-      expect(screen.getByText('Rapid Funnel Structuring Ring')).toBeInTheDocument();
-      expect(screen.getByText(/Subject: ACC-8832-MULE/i)).toBeInTheDocument();
-      expect(screen.getByText(/Critical Priority/i)).toBeInTheDocument();
-      expect(screen.getByText(/High velocity layered hops detected across accounts/i)).toBeInTheDocument();
-    });
+    await waitFor(() => expect(calls.some(({ url, init }) => url.endsWith(`/datasets/${testDataset.id}/cases`) && init.method === 'POST')).toBe(true));
+    const request = calls.find(({ url, init }) => url.endsWith(`/datasets/${testDataset.id}/cases`) && init.method === 'POST');
+    expect(JSON.parse(String(request?.init.body))).toEqual({ title: 'Layering review', category: 'general', priority: 'high' });
+    expect((await screen.findAllByText('Layering review')).length).toBeGreaterThan(0);
+    const assigneeField = await screen.findByLabelText('Assign to active investigator UUID');
+    fireEvent.change(assigneeField, { target: { value: 'not-a-uuid' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update assignment' }));
+    expect(await screen.findByText('Enter a valid investigator UUID or leave the field blank to unassign.')).toBeInTheDocument();
+    expect(calls.some(({ url, init }) => url.endsWith(`/cases/${caseId}/assignment`) && init.method === 'PATCH')).toBe(false);
+    fireEvent.change(assigneeField, { target: { value: 'b9ed8e2a-1527-4f46-9d61-18f6e9a74480' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update assignment' }));
+    await waitFor(() => expect(calls.some(({ url, init }) => url.endsWith(`/cases/${caseId}/assignment`) && init.method === 'PATCH')).toBe(true));
+    expect(await screen.findByText('Case changes saved.')).toBeInTheDocument();
   });
 
-  it('filters cases by status tabs', async () => {
-    render(<CasesView onNavigateHome={vi.fn()} />);
-
-    // Create a new open case
-    fireEvent.click(screen.getByRole('button', { name: /New Investigation Case/i }));
-    fireEvent.change(screen.getByLabelText(/Case Title/i), { target: { value: 'Layering Network 01' } });
-    fireEvent.change(screen.getByLabelText(/Primary Account ID/i), { target: { value: 'ACC-1100' } });
-    fireEvent.click(screen.getByRole('button', { name: /Save Dossier/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Layering Network 01')).toBeInTheDocument();
-    });
-
-    // Switch to Closed tab
-    fireEvent.click(screen.getByRole('button', { name: 'Closed' }));
-    expect(screen.queryByText('Layering Network 01')).not.toBeInTheDocument();
-    expect(screen.getByText('No Investigation Dossiers Created Yet')).toBeInTheDocument();
-
-    // Switch back to Open tab
-    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
-    expect(screen.getByText('Layering Network 01')).toBeInTheDocument();
-  });
-
-  it('triggers onNavigateHome callback when Back to Overview is clicked', () => {
-    const handleNavigate = vi.fn();
-    render(<CasesView onNavigateHome={handleNavigate} />);
-
-    const backBtn = screen.getByRole('button', { name: /Back to Overview/i });
-    fireEvent.click(backBtn);
-    expect(handleNavigate).toHaveBeenCalledTimes(1);
+  it('returns to the dashboard when requested', async () => {
+    installEmptyApi();
+    const onNavigateHome = vi.fn();
+    render(<CasesView onNavigateHome={onNavigateHome} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Back to Overview/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Back to Overview/i }));
+    expect(onNavigateHome).toHaveBeenCalledOnce();
   });
 });

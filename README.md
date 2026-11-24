@@ -38,7 +38,8 @@ MULE-TRACE/
 │   ├── MACHINE_LEARNING.md   # Phase 10 anomaly analysis and limitations
 │   ├── BACKGROUND_PROCESSING.md # Phase 11 job APIs, worker setup, and lifecycle
 │   ├── CONTRIBUTING.md       # Git branching & collaboration guide
-│   └── SETUP_GUIDE.md        # Comprehensive Windows setup walkthrough
+│   ├── SETUP_GUIDE.md        # Comprehensive Windows setup walkthrough
+│   └── FRONTEND_INTEGRATION.md # Frontend session, API contract, and capability notes
 │
 ├── backend/                  # FastAPI + SQLAlchemy backend
 │   ├── .env.example          # Backend environment variable template

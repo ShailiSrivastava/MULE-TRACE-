@@ -1,102 +1,40 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { LoginView } from './LoginView';
 
-describe('LoginView Component', () => {
-  it('renders all required form controls and executive branding', () => {
-    const handleAuth = vi.fn();
-    render(<LoginView onAuthenticated={handleAuth} />);
-
-    expect(screen.getByText('Analyst Sign In')).toBeInTheDocument();
+describe('LoginView', () => {
+  it('shows the sign-in form without demo credentials or persistent-session controls', () => {
+    render(<LoginView onAuthenticated={vi.fn(async () => undefined)} />);
+    expect(screen.getByRole('heading', { name: 'Analyst Sign In' })).toBeInTheDocument();
     expect(screen.getByLabelText(/Analyst Email/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Password$/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Remember session/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Sign In$/i })).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', {
-        name: /Preview Investigator Workspace \(Demo Session\)/i,
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Enterprise AML & Network Intelligence/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Remember session|forgot password/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Demo Session|Preview Investigator/i })).not.toBeInTheDocument();
   });
 
-  it('toggles password visibility when show/hide button is clicked', () => {
-    const handleAuth = vi.fn();
-    render(<LoginView onAuthenticated={handleAuth} />);
+  it('validates credentials before sending them to the API', async () => {
+    const authenticate = vi.fn(async () => undefined);
+    render(<LoginView onAuthenticated={authenticate} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+    expect(await screen.findByText('Analyst email is required')).toBeInTheDocument();
+    expect(screen.getByText('Password is required')).toBeInTheDocument();
+    expect(authenticate).not.toHaveBeenCalled();
 
-    const passwordInput = screen.getByLabelText(/^Password$/i) as HTMLInputElement;
-    expect(passwordInput.type).toBe('password');
-
-    const toggleButton = screen.getByLabelText(/Show password/i);
-    fireEvent.click(toggleButton);
-    expect(passwordInput.type).toBe('text');
-
-    const hideButton = screen.getByLabelText(/Hide password/i);
-    fireEvent.click(hideButton);
-    expect(passwordInput.type).toBe('password');
+    fireEvent.change(screen.getByLabelText(/Analyst Email/i), { target: { value: 'invalid-email' } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'short' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+    expect(await screen.findByText('Please enter a valid email address')).toBeInTheDocument();
+    expect(screen.getByText('Password must be at least 8 characters')).toBeInTheDocument();
+    expect(authenticate).not.toHaveBeenCalled();
   });
 
-  it('displays validation errors on invalid submission', async () => {
-    const handleAuth = vi.fn();
-    render(<LoginView onAuthenticated={handleAuth} />);
-
-    const submitBtn = screen.getByRole('button', { name: /^Sign In$/i });
-    fireEvent.click(submitBtn);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Analyst email is required/i)).toBeInTheDocument();
-      expect(screen.getByText(/Password is required/i)).toBeInTheDocument();
-    });
-
-    const emailInput = screen.getByLabelText(/Analyst Email/i);
-    const passwordInput = screen.getByLabelText(/^Password$/i);
-
-    fireEvent.change(emailInput, { target: { value: 'invalid-email' } });
-    fireEvent.change(passwordInput, { target: { value: 'short' } });
-    fireEvent.click(submitBtn);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Please enter a valid email address/i)).toBeInTheDocument();
-      expect(screen.getByText(/Password must be at least 8 characters/i)).toBeInTheDocument();
-    });
-
-    expect(handleAuth).not.toHaveBeenCalled();
-  });
-
-  it('triggers onAuthenticated with credentials upon valid form submission', async () => {
-    const handleAuth = vi.fn();
-    render(<LoginView onAuthenticated={handleAuth} />);
-
-    const emailInput = screen.getByLabelText(/Analyst Email/i);
-    const passwordInput = screen.getByLabelText(/^Password$/i);
-    const submitBtn = screen.getByRole('button', { name: /^Sign In$/i });
-
-    fireEvent.change(emailInput, { target: { value: 'investigator@muletrace.internal' } });
-    fireEvent.change(passwordInput, { target: { value: 'SecurePass123!' } });
-    fireEvent.click(submitBtn);
-
-    await waitFor(() => {
-      expect(handleAuth).toHaveBeenCalledWith(
-        expect.objectContaining({
-          email: 'investigator@muletrace.internal',
-        }),
-      );
-    });
-  });
-
-  it('triggers onAuthenticated immediately when clicking Demo Preview button', () => {
-    const handleAuth = vi.fn();
-    render(<LoginView onAuthenticated={handleAuth} />);
-
-    const demoBtn = screen.getByRole('button', {
-      name: /Preview Investigator Workspace \(Demo Session\)/i,
-    });
-    fireEvent.click(demoBtn);
-
-    expect(handleAuth).toHaveBeenCalledWith(
-      expect.objectContaining({
-        email: 'investigator@muletrace.internal',
-      }),
-    );
+  it('passes valid credentials to authentication and displays API errors', async () => {
+    const authenticate = vi.fn(async () => { throw new Error('Email or password is incorrect.'); });
+    render(<LoginView onAuthenticated={authenticate} />);
+    fireEvent.change(screen.getByLabelText(/Analyst Email/i), { target: { value: 'analyst@example.test' } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'CorrectPass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
+    await waitFor(() => expect(authenticate).toHaveBeenCalledWith({ email: 'analyst@example.test', password: 'CorrectPass123!' }));
+    expect(await screen.findByText('Email or password is incorrect.')).toBeInTheDocument();
   });
 });

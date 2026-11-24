@@ -15,6 +15,8 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
+    pool: 'threads',
+    poolOptions: { threads: { minThreads: 1, maxThreads: 2 } },
   },
   server: {
     port: 5173,
