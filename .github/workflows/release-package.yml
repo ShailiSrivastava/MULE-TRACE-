@@ -1,0 +1,38 @@
+name: MuleTrace Release Package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and package a commit-pinned release
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build fresh application images
+        run: |
+          docker build --pull --no-cache --tag muletrace/backend:${GITHUB_SHA} --file backend/Dockerfile .
+          docker build --pull --no-cache --build-arg VITE_API_BASE_URL=/ --tag muletrace/frontend:${GITHUB_SHA} --file frontend/Dockerfile frontend
+
+      - name: Create provider-neutral source bundle
+        run: |
+          mkdir -p release-package
+          git archive --format=tar.gz --prefix="muletrace-${GITHUB_SHA}/" HEAD > "release-package/muletrace-source-${GITHUB_SHA}.tar.gz"
+          printf 'commit=%s\nworkflow_run=%s\n' "${GITHUB_SHA}" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > release-package/BUILD-INFO.txt
+          cd release-package
+          sha256sum "muletrace-source-${GITHUB_SHA}.tar.gz" > SHA256SUMS
+
+      - name: Upload release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: muletrace-release-${{ github.sha }}
+          path: release-package/
+          if-no-files-found: error
+          retention-days: 30

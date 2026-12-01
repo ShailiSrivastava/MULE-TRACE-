@@ -88,9 +88,44 @@ jobs:
         run: python -m compileall -q app alembic run.py tests
       - name: Build a fresh MuleTrace image
         run: docker build --pull --no-cache --tag muletrace/backend:ci-${{ github.sha }} --file backend/Dockerfile .
+      - name: Validate production Compose configuration
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from secrets import token_urlsafe
+          import os
+
+          secret_dir = Path(os.environ["RUNNER_TEMP"]) / "muletrace-production-secrets"
+          secret_dir.mkdir(mode=0o700)
+          secret_dir.chmod(0o700)
+          paths = {}
+          for name in ("postgres_password", "redis_password", "jwt_secret_key", "metrics_token"):
+              path = secret_dir / name
+              path.write_text(token_urlsafe(48) + "\n", encoding="utf-8")
+              path.chmod(0o600)
+              paths[name] = path
+          values = [
+              "ENVIRONMENT=production",
+              "DEBUG=False",
+              "LOG_LEVEL=INFO",
+              "HEALTHCHECK_HOST=muletrace.example.com",
+              'TRUSTED_HOSTS=["muletrace.example.com"]',
+              'CORS_ORIGINS=["https://muletrace.example.com"]',
+              "PROXY_HEADERS_ENABLED=True",
+              "FORWARDED_ALLOW_IPS=127.0.0.1",
+              "MULETRACE_IMAGE_TAG=ci-" + os.environ["GITHUB_SHA"],
+              "POSTGRES_DB=muletrace_prod",
+              "POSTGRES_USER=muletrace_prod",
+              *(f"{key.upper()}_FILE={path.as_posix()}" for key, path in paths.items()),
+          ]
+          Path(".env.production").write_text("\n".join(values) + "\n", encoding="utf-8")
+          PY
+          docker compose --env-file .env.production -f docker-compose.prod.yml config --quiet
+      - name: Build fresh frontend image
+        run: docker build --pull --no-cache --build-arg VITE_API_BASE_URL=/ --tag muletrace/frontend:ci-${{ github.sha }} --file frontend/Dockerfile frontend
       - name: Remove temporary test configuration
         if: always()
-        run: rm -f backend/.env
+        run: rm -f backend/.env .env.production
 
   frontend:
     name: Frontend regression checks
@@ -101,12 +136,15 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+      - name: Audit frontend dependencies
+        working-directory: frontend
+        run: npm audit --audit-level=high
       - name: Run frontend tests
         working-directory: frontend
         run: npm test -- --reporter=dot

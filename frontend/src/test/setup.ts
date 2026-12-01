@@ -1,4 +1,4 @@
-import '@testing-library/jest-dom';
+import '@testing-library/jest-dom/vitest';
 
 // Harmless mock for HTMLCanvasElement.getContext in jsdom test runs
 if (typeof window !== 'undefined') {

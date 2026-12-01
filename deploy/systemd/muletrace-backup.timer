@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily MuleTrace PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+Persistent=true
+RandomizedDelaySec=30m
+Unit=muletrace-backup.service
+
+[Install]
+WantedBy=timers.target

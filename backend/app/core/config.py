@@ -218,6 +218,7 @@ class Settings(BaseSettings):
         env_ignore_empty=True,
         case_sensitive=True,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     @property

@@ -50,6 +50,9 @@ frontend/.vite/
 frontend/coverage/
 frontend/vite.config.js
 
+# Local provider-neutral release archives; CI generates traceable artifacts.
+release-artifacts/
+
 # -----------------------------------------------------------------------------
 # Backend (Python / FastAPI / SQLAlchemy / Pytest)
 # -----------------------------------------------------------------------------

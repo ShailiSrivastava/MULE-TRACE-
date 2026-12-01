@@ -12,7 +12,7 @@ x-backend-environment: &backend-environment
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   API_HOST: 0.0.0.0
   API_PORT: "8000"
-  HEALTHCHECK_HOST: ${HEALTHCHECK_HOST:-api.muletrace.example}
+  HEALTHCHECK_HOST: ${HEALTHCHECK_HOST:-muletrace.example.com}
   TRUSTED_HOSTS: ${TRUSTED_HOSTS:?Set explicit production host names}
   CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit HTTPS browser origins}
   PROXY_HEADERS_ENABLED: ${PROXY_HEADERS_ENABLED:-false}
@@ -27,8 +27,8 @@ x-backend-environment: &backend-environment
   POSTGRES_DB: ${POSTGRES_DB:?Set the production PostgreSQL database}
   DATABASE_SSLMODE: ${DATABASE_SSLMODE:-disable}
   DATABASE_ECHO: "false"
-  DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
-  DATABASE_MAX_OVERFLOW: ${DATABASE_MAX_OVERFLOW:-10}
+  DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-5}
+  DATABASE_MAX_OVERFLOW: ${DATABASE_MAX_OVERFLOW:-2}
   DATABASE_POOL_TIMEOUT: ${DATABASE_POOL_TIMEOUT:-30}
   DATABASE_POOL_RECYCLE: ${DATABASE_POOL_RECYCLE:-1800}
   DATABASE_CONNECT_TIMEOUT: ${DATABASE_CONNECT_TIMEOUT:-5}
@@ -78,6 +78,7 @@ services:
       retries: 12
       start_period: 15s
     shm_size: 256mb
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-2g}
     logging:
       driver: json-file
       options:
@@ -96,16 +97,19 @@ services:
       - |
         set -eu
         redis_password="$$(cat /run/secrets/redis_password)"
-        printf 'requirepass %s\nappendonly yes\nsave 60 1\n' "$$redis_password" > /tmp/redis.conf
+        printf 'requirepass %s\nappendonly yes\nsave 60 1\nmaxmemory %s\nmaxmemory-policy noeviction\n' "$$redis_password" "$${REDIS_MAXMEMORY:-384mb}" > /tmp/redis.conf
         chmod 600 /tmp/redis.conf
         unset redis_password
         exec redis-server /tmp/redis.conf --dir /data
     volumes:
       - muletrace_prod_redis_data:/data
+    environment:
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-384mb}
     tmpfs:
       - /tmp:size=1m,mode=0700
     networks:
       - muletrace_prod_network
+    mem_limit: ${REDIS_MEMORY_LIMIT:-512m}
     healthcheck:
       test:
         - CMD-SHELL
@@ -136,9 +140,10 @@ services:
       redis-prod:
         condition: service_healthy
     ports:
-      - "${MULETRACE_API_BIND_ADDRESS:-127.0.0.1}:${MULETRACE_API_PORT:-8000}:8000"
+      - "${MULETRACE_API_BIND_ADDRESS:-127.0.0.1}:${MULETRACE_API_PORT:-18000}:8000"
     networks:
       - muletrace_prod_network
+      - muletrace_prod_edge_network
     init: true
     read_only: true
     tmpfs:
@@ -149,6 +154,7 @@ services:
       - no-new-privileges:true
     pids_limit: 256
     mem_limit: 2g
+    stop_grace_period: 35s
     healthcheck:
       test:
         - CMD
@@ -175,8 +181,9 @@ services:
       - redis_password
       - jwt_secret_key
       - metrics_token
-    command:
+    entrypoint:
       - celery
+    command:
       - -A
       - app.tasks.celery_app:celery_app
       - worker
@@ -228,13 +235,15 @@ services:
       - redis_password
       - jwt_secret_key
       - metrics_token
-    command:
+    entrypoint:
       - celery
+    command:
       - -A
       - app.tasks.celery_app:celery_app
       - beat
       - --loglevel=INFO
       - --schedule=/tmp/celerybeat-schedule
+      - --pidfile=/tmp/celerybeat.pid
     depends_on:
       redis-prod:
         condition: service_healthy
@@ -250,6 +259,60 @@ services:
       - no-new-privileges:true
     pids_limit: 128
     mem_limit: 512m
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from pathlib import Path; import os; p=Path('/tmp/celerybeat.pid'); pid=int(p.read_text()) if p.exists() else -1; cmd=Path(f'/proc/{pid}/cmdline'); raise SystemExit(0 if cmd.exists() and b'celery' in cmd.read_bytes() and b'beat' in cmd.read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  frontend-prod:
+    image: muletrace/frontend:${MULETRACE_IMAGE_TAG:?Set a versioned MuleTrace image tag}
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/}
+    container_name: muletrace-prod-frontend
+    restart: unless-stopped
+    depends_on:
+      api-prod:
+        condition: service_healthy
+    ports:
+      - "${MULETRACE_FRONTEND_BIND_ADDRESS:-127.0.0.1}:${MULETRACE_FRONTEND_PORT:-8081}:8080"
+    networks:
+      - muletrace_prod_edge_network
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:8080/health/live
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     logging:
       driver: json-file
       options:
@@ -292,6 +355,9 @@ networks:
     name: muletrace_prod_network
     driver: bridge
     internal: true
+  muletrace_prod_edge_network:
+    name: muletrace_prod_edge_network
+    driver: bridge
 
 volumes:
   muletrace_prod_postgres_data:

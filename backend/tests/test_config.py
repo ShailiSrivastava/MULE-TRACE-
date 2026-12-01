@@ -201,6 +201,21 @@ def test_invalid_production_configuration_fails_closed(overrides):
         _valid_production_settings(**overrides)
 
 
+def test_invalid_production_configuration_does_not_expose_secret_inputs():
+    secret_sentinel = "must-not-appear-in-validation-errors-98xQ7vB4"
+
+    with pytest.raises(ValidationError) as error:
+        _valid_production_settings(
+            JWT_SECRET_KEY=secret_sentinel,
+            POSTGRES_PASSWORD=secret_sentinel,
+            REDIS_PASSWORD=secret_sentinel,
+            TRUSTED_HOSTS=["localhost"],
+        )
+
+    assert secret_sentinel not in str(error.value)
+    assert "input_value" not in str(error.value)
+
+
 def test_production_metrics_require_a_separate_token():
     with pytest.raises(ValidationError, match="METRICS_TOKEN"):
         _valid_production_settings(METRICS_ENABLED=True)

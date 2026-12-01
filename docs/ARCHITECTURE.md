@@ -121,6 +121,28 @@ Authentication code is separated across `app/api/` route handlers, `app/schemas/
 
 The roles are `ADMIN`, `INVESTIGATOR`, and `ANALYST`. Registration always assigns `ANALYST`. Administrator-only endpoints manage activation and roles, and guard against removing the last active administrator. Registration, successful and failed login, bootstrap, activation, deactivation, and role changes are recorded in `audit_logs`; failed authentication events deliberately omit submitted email and password data. Existing pre-authentication accounts keep a nullable password hash and cannot sign in until an operator provisions a new password through an approved process.
 
+## 10. Production Runtime
+
+Production uses a separate Compose project named `muletrace` with a fresh
+`muletrace/backend:<release-tag>` image and a multi-stage
+`muletrace/frontend:<release-tag>` image. Host Nginx terminates HTTPS and
+routes SPA traffic to the frontend container at host loopback port 8081
+(container port 8080) and `/api/` traffic to the API on loopback port 18000
+(container port 8000).
+Port 8081 avoids the separate Outbox application using host port 8080.
+PostgreSQL and Redis are not published to host ports. The API, Celery worker,
+Beat scheduler, and migration job share an internal network with the
+infrastructure services. The API also attaches to the project edge bridge for
+loopback publication; the frontend attaches only to that edge bridge.
+
+Production persists PostgreSQL and Redis in separately named
+`muletrace_prod_postgres_data` and `muletrace_prod_redis_data` volumes. These
+are not the development volumes. PostgreSQL and Redis have explicit health
+checks, Redis authentication and persistence, API/frontend readiness checks,
+and worker/scheduler health checks. The migration runs as an explicit
+one-shot release command. Read the [production deployment runbook](PRODUCTION_DEPLOYMENT.md)
+for host ports, container names, TLS, backup/restore, and release procedures.
+
 `JWT_SECRET_KEY` has no code default and must be a randomly generated environment secret of at least 32 characters. The first administrator is provisioned from the CLI only when no active administrator exists; after that, role management requires an administrator token.
 
 ## 7. Accounts and Transactions API

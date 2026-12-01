@@ -1,0 +1,18 @@
+[Unit]
+Description=MuleTrace encrypted PostgreSQL backup
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=muletrace
+Group=docker
+WorkingDirectory=/opt/muletrace
+EnvironmentFile=/etc/muletrace/backup.env
+UMask=0077
+ExecStart=/opt/muletrace/deploy/scripts/backup-postgres.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/muletrace
